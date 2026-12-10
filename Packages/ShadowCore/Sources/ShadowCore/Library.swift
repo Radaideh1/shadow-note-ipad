@@ -162,6 +162,35 @@ public final class Library: @unchecked Sendable {
         persist()
     }
 
+    /// A new PDF id, like the web app's (`f…`).
+    public static func newFileId() -> String { "f" + newId() }
+
+    /// Remember a file that is already written to the store (big PDFs are written in the background first).
+    public func addSavedFile(_ id: String) {
+        guard store.hasFile(id: id) else { return }
+        pendingFiles.insert(id)
+        persist()
+    }
+
+    /// A page that is a PDF, exactly as the web app makes it: no rule lines, the PDF 794 wide at (40, 110).
+    @discardableResult
+    public func addPDFPage(under sectionId: String, name: String, fileId: String, pages: [[Double]]) throws -> Item {
+        let last = children(of: sectionId).last?.order ?? 0
+        var it = Item(type: .page, parentId: sectionId, title: name, order: last + 1, device: device)
+        it.raw["kind"] = .string("pdf")
+        try saveLocal(it)
+        var d = Doc(id: it.id, device: device)
+        d.raw["paper"] = .object(["rule": "none", "color": "blue", "a4": false, "orient": "p", "margin": false, "bg": .null])
+        d.raw["pdfs"] = .array([Self.pdfEntry(fileId: fileId, name: name, x: 40, y: 110, w: 794, pages: pages)])
+        try saveLocal(d)
+        return it
+    }
+
+    public static func pdfEntry(fileId: String, name: String, x: Double, y: Double, w: Double, pages: [[Double]]) -> JSON {
+        .object(["id": .string(newId()), "file": .string(fileId), "name": .string(name), "x": .number(x), "y": .number(y),
+                 "w": .number(w), "pages": .array(pages.map { .array($0.map(JSON.number)) })])
+    }
+
     // MARK: copies that came from the server
 
     /// Keeps the incoming item only if it is newer than ours.

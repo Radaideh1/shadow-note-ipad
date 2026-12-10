@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Observation
 import ShadowCore
 
@@ -31,6 +32,7 @@ final class LibraryModel {
             let root = uiTest ? FileManager.default.temporaryDirectory.appendingPathComponent("uitest-" + UUID().uuidString)
                               : try FileStore.defaultRoot()
             let lib = Library(store: try FileStore(root: root))
+            PDFCache.configure(store: lib.store, uiTest: uiTest)
             if uiTest { Self.seed(lib) }
             library = lib
             let engine = SyncEngine(library: lib)
@@ -57,6 +59,84 @@ final class LibraryModel {
         d.strokes = [Stroke(tool: .pen, color: "auto", width: 3.5, points: [120, 400, 0.5, 220, 430, 0.7, 320, 410, 0.4]),
                      Stroke(tool: .hl, color: "#ffe14d", width: 18, points: [110, 178, 0.5, 400, 178, 0.5])]
         try? lib.saveLocal(d)
+
+        // a 40-page PDF with big page numbers and busy content, like lecture slides
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
+            for n in 1...40 {
+                ctx.beginPage()
+                let c = ctx.cgContext
+                for k in 0..<400 {
+                    c.setFillColor(UIColor(hue: CGFloat(k % 12) / 12, saturation: 0.5, brightness: 0.9, alpha: 1).cgColor)
+                    c.fillEllipse(in: CGRect(x: (k * 37) % 560, y: 200 + (k * 53) % 600, width: 14, height: 14))
+                }
+                ("Page \(n)" as NSString).draw(at: CGPoint(x: 60, y: 60), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 64), .foregroundColor: UIColor.black])
+                ("Ohm's law  V = I × R  قانون أوم" as NSString).draw(at: CGPoint(x: 60, y: 150), withAttributes: [.font: UIFont.systemFont(ofSize: 22), .foregroundColor: UIColor.darkGray])
+            }
+        }
+        if let info = try? PDFInfo.read(pdf) {
+            let id = Library.newFileId()
+            if (try? lib.store.saveFile(FileMeta(id: id, name: "Test PDF.pdf", type: "application/pdf", size: pdf.count), bytes: pdf)) != nil {
+                lib.addSavedFile(id)
+                _ = try? lib.addPDFPage(under: sec.id, name: "Test PDF", fileId: id, pages: info.pages)
+            }
+        }
+    }
+
+    // MARK: PDFs
+
+    enum ImportProblem: LocalizedError {
+        case unreadable, notAPDF, locked, empty
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: return "Couldn't read that file."
+            case .notAPDF: return "That file isn't a PDF."
+            case .locked: return "That PDF is locked with a password. Unlock it first (for example in Files or Preview)."
+            case .empty: return "That PDF has no pages."
+            }
+        }
+    }
+
+    /// Read a PDF (from Files, another app or iCloud) and store it, in the background so the app never freezes.
+    /// Returns the stored file's id, its name and page sizes.
+    func storePDF(_ url: URL) async throws -> (id: String, name: String, pages: [[Double]]) {
+        guard let library else { throw ImportProblem.unreadable }
+        let store = library.store
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let name = url.deletingPathExtension().lastPathComponent
+        let fileName = url.lastPathComponent
+        let result: (String, [[Double]]) = try await Task.detached(priority: .userInitiated) {
+            // the coordinator downloads the file first if it is only in iCloud
+            var data: Data?
+            var coordError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordError) { u in
+                data = try? Data(contentsOf: u)
+            }
+            guard let data else { throw ImportProblem.unreadable }
+            let info: PDFInfo.Result
+            do { info = try PDFInfo.read(data) } catch let p as PDFInfo.Problem {
+                switch p {
+                case .locked: throw ImportProblem.locked
+                case .empty: throw ImportProblem.empty
+                case .notAPDF: throw ImportProblem.notAPDF
+                }
+            }
+            let id = Library.newFileId()
+            try store.saveFile(FileMeta(id: id, name: fileName, type: "application/pdf", size: data.count), bytes: data)
+            return (id, info.pages)
+        }.value
+        library.addSavedFile(result.0)
+        return (result.0, name, result.1)
+    }
+
+    /// A new page in `sectionId` that is the PDF.
+    func importPDFPage(_ url: URL, into sectionId: String) async throws -> Item {
+        let f = try await storePDF(url)
+        guard let library else { throw ImportProblem.unreadable }
+        if let s = library.items[sectionId], s.raw["collapsed"]?.bool == true { setCollapsed(sectionId, false) }
+        let page = try library.addPDFPage(under: sectionId, name: f.name, fileId: f.id, pages: f.pages)
+        didSaveLocally()
+        return page
     }
 
     // MARK: sync

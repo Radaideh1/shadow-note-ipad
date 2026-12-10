@@ -114,4 +114,71 @@ final class SmokeTests: XCTestCase {
         done.tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
     }
+
+    /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.
+    func testPDFIsFastAndRemembersPages() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest"]
+        app.launch()
+
+        let item = app.staticTexts["Test PDF"]
+        XCTAssertTrue(item.waitForExistence(timeout: 20), "the book pane should list the PDF page")
+        let opened = Date()
+        item.tap()
+        let pill = app.buttons["pdfPagePill"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 15), "a PDF page shows its page pill")
+
+        func ready(_ n: Int, _ why: String) {
+            expectation(for: NSPredicate(format: "value BEGINSWITH %@ AND NOT (value CONTAINS 'loading')", "\(n): "), evaluatedWith: pill)
+            waitForExpectations(timeout: 15)
+            print("PDF STATUS page \(n) (\(why)): \(pill.value as? String ?? "?")")
+        }
+        ready(1, "opened")
+        print("PDF TIMING: first page drawn \(Int(Date().timeIntervalSince(opened) * 1000)) ms after tapping (includes UI test overhead)")
+
+        func go(_ n: Int) {
+            pill.tap()
+            let goTo = app.buttons["Go to page…"]
+            XCTAssertTrue(goTo.waitForExistence(timeout: 5))
+            goTo.tap()
+            let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.typeText("\(n)")
+            app.alerts.buttons["Go"].tap()
+        }
+
+        go(30); ready(30, "jump far")
+        go(2); ready(2, "jump back")
+        go(10); ready(10, "look something up")
+        // straight back to page 2: shown from memory, never "loading"
+        go(2)
+        expectation(for: NSPredicate(format: "value == %@", "2: memory"), evaluatedWith: pill)
+        waitForExpectations(timeout: 3)
+
+        // all the pages down the side
+        pill.tap()
+        let show = app.buttons["Show pages"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        show.tap()
+        let five = app.buttons["Page 5"]
+        XCTAssertTrue(five.waitForExistence(timeout: 5), "the pages panel lists the pages")
+        five.tap()
+        ready(5, "from the pages panel")
+
+        // write on the PDF
+        let canvas = app.otherElements["pageCanvas"]
+        app.buttons["Finger draws"].tap()
+        expectation(for: NSPredicate(format: "label == %@", "Page, finger drawing"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 5)
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+        expectation(for: NSPredicate(format: "value == %@", "1 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "PDF page"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
 }

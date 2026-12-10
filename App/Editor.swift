@@ -42,6 +42,15 @@ final class Editor {
     var zoomPercent = 100
     /// the open page's paper settings
     var paper: [String: JSON] = [:]
+    /// the open page's PDF pages (empty when it has none)
+    var pdfPages: [PDFPageRef] = []
+    /// the PDF page in the middle of the screen (1-based, 0 = none)
+    var pdfPage = 0
+    /// "12: memory", "12: loading"… for the page pill (and the tests)
+    var pdfStatus = ""
+    /// how long the last jump took until the page was drawn
+    var pdfReadyMs = 0
+    var showPages = false
 
     @ObservationIgnored weak var host: PageCanvasHost?
 
@@ -148,6 +157,8 @@ final class Editor {
     func fit() { host?.fitWidth() }
     func setPaper(_ key: String, _ value: JSON) { host?.setPaper(key, value) }
     func insertPicture(_ data: Data) { host?.insertPicture(data) }
+    func goToPage(_ n: Int) { host?.goToPDFPage(n) }
+    func insertPDF(fileId: String, name: String, pages: [[Double]]) { host?.insertPDF(fileId: fileId, name: name, pages: pages) }
 
     var rule: String { paper["rule"]?.string ?? "lines-college" }
     var ruleColor: String { paper["color"]?.string ?? "blue" }

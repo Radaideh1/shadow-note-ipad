@@ -1,5 +1,4 @@
 import UIKit
-import PDFKit
 import ShadowCore
 
 // MARK: - what is under the ink
@@ -8,7 +7,8 @@ import ShadowCore
 final class PaperView: UIView {
     private var labels: [UILabel] = []
     private var guideTexts: [CATextLayer] = []
-    private var pdfDocs: [String: PDFDocument] = [:]
+    /// the PDF pages (pictures come and go as you scroll)
+    let pdf = PDFPageLayers()
 
     func build(doc: Doc, geometry g: PageGeometry, store: FileStore) {
         subviews.forEach { $0.removeFromSuperview() }
@@ -105,23 +105,7 @@ final class PaperView: UIView {
     }
 
     private func addPDFPages(_ g: PageGeometry, store: FileStore) {
-        for r in g.pdfPages {
-            let frame = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
-            if pdfDocs[r.file] == nil, let url = store.fileURL(id: r.file), let d = PDFDocument(url: url) { pdfDocs[r.file] = d }
-            if let d = pdfDocs[r.file], let page = d.page(at: r.index) {
-                addSubview(PDFPageTileView(page: page, frame: frame))
-            } else {
-                let missing = UIView(frame: frame)
-                missing.backgroundColor = UIColor(white: 0.93, alpha: 1)
-                let l = UILabel(frame: missing.bounds.insetBy(dx: 20, dy: 20))
-                l.text = "This PDF is still on its way from your server."
-                l.textAlignment = .center
-                l.textColor = .darkGray
-                l.numberOfLines = 0
-                missing.addSubview(l)
-                addSubview(missing)
-            }
-        }
+        pdf.build(g, store: store, in: layer)
     }
 
     private func addImages(_ doc: Doc) {
@@ -161,45 +145,6 @@ final class PaperView: UIView {
         }
     }
 
-}
-
-/// One PDF page, drawn in tiles so it stays sharp at every zoom.
-final class PDFPageTileView: UIView {
-    override class var layerClass: AnyClass { CATiledLayer.self }
-    private let page: PDFPage
-
-    init(page: PDFPage, frame: CGRect) {
-        self.page = page
-        super.init(frame: frame)
-        backgroundColor = .white
-        isOpaque = true
-        if let t = layer as? CATiledLayer {
-            t.levelsOfDetail = 4
-            t.levelsOfDetailBias = 3
-            t.tileSize = CGSize(width: 512, height: 512)
-        }
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.35
-        layer.shadowRadius = 4
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        ctx.setFillColor(UIColor.white.cgColor)
-        ctx.fill(rect)
-        let box = page.bounds(for: .cropBox)
-        let turned = page.rotation % 180 != 0
-        let pw = turned ? box.height : box.width, ph = turned ? box.width : box.height
-        guard pw > 0, ph > 0 else { return }
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: bounds.height)
-        ctx.scaleBy(x: bounds.width / pw, y: -bounds.height / ph)
-        page.draw(with: .cropBox, to: ctx)
-        ctx.restoreGState()
-    }
 }
 
 /// Templates are SVG pictures; until they are drawn natively (Phase 3) they show as a labelled frame.

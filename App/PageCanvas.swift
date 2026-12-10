@@ -154,6 +154,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.isUserInteractionEnabled = false
         canvas.insertSubview(paper, at: 0)
 
+        paper.pdf.onChange = { [weak self] in self?.updatePDFStatus() }
+
         canvas.addGestureRecognizer(wheelPress)
         canvas.addGestureRecognizer(shapePan)
         shapePan.isEnabled = false
@@ -196,9 +198,13 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func reloadIfChanged(revision: Int) {
         guard revision != lastRevision else { return }
         lastRevision = revision
-        guard !dirty, let id = pageId, let library, let cur = doc,
-              let fresh = library.doc(id), fresh.updatedAt != cur.updatedAt else { return }
-        show(fresh, isPDF: geometry?.isPDF ?? false, keepView: true)
+        guard let id = pageId, let library, let cur = doc else { return }
+        if let fresh = library.doc(id), fresh.updatedAt != cur.updatedAt, !dirty {
+            show(fresh, isPDF: geometry?.isPDF ?? false, keepView: true)
+        } else if paper.pdf.filesArrived(library.store), let g = geometry {
+            // a PDF this page shows has just come from the server
+            paper.build(doc: cur, geometry: g, store: library.store)
+        }
     }
 
     private func show(_ d: Doc, isPDF: Bool, keepView: Bool) {
@@ -209,6 +215,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         auto = Self.autoInk(for: d.paper)
         paper.build(doc: d, geometry: g, store: library.store)
         editor?.paper = d.paper
+        pdfShown(reset: true)
 
         setDrawingQuietly(InkConvert.drawing(from: d.strokes, auto: auto))
         canvas.undoManager?.removeAllActions()
@@ -272,6 +279,104 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.contentOffset = CGPoint(x: min(max(offset.x, 0), maxX), y: min(max(offset.y, 0), maxY))
         let pct = Int((zoom * 100).rounded())
         if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
+        visibleChanged(settled: true)
+    }
+
+    // MARK: PDF pages
+
+    private var lastVisibleUpdate: CFTimeInterval = 0
+    private var trailingUpdate: DispatchWorkItem?
+    private var jumpStart: CFTimeInterval = 0
+    private var jumpTimed = false
+    private var lastStatusPage = 0
+
+    /// The part of the board on screen, in page units.
+    private var visibleRect: CGRect {
+        let z = max(canvas.zoomScale, 0.01)
+        return CGRect(x: canvas.contentOffset.x / z, y: canvas.contentOffset.y / z, width: canvas.bounds.width / z, height: canvas.bounds.height / z)
+    }
+
+    /// Tell the PDF pages what is on screen. While moving, at most every 50 ms (and once more after the last move).
+    private func visibleChanged(settled: Bool) {
+        guard !paper.pdf.pages.isEmpty, bounds.width > 10 else { return }
+        let now = CACurrentMediaTime()
+        trailingUpdate?.cancel(); trailingUpdate = nil
+        if !settled && now - lastVisibleUpdate < 0.05 {
+            let w = DispatchWorkItem { [weak self] in self?.visibleChanged(settled: false) }
+            trailingUpdate = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: w)
+            return
+        }
+        lastVisibleUpdate = now
+        paper.pdf.update(visible: visibleRect, zoom: canvas.zoomScale, scale: window?.screen.scale ?? traitCollection.displayScale, settled: settled)
+    }
+
+    private func pdfShown(reset: Bool) {
+        let refs = paper.pdf.refs
+        if editor?.pdfPages != refs { editor?.pdfPages = refs }
+        if refs.isEmpty, editor?.showPages == true { editor?.showPages = false }
+        if reset { jumpStart = CACurrentMediaTime(); jumpTimed = false; lastStatusPage = 0 }
+        updatePDFStatus()
+    }
+
+    /// The page number under the middle of the screen, and whether it is drawn (for the page pill and the tests).
+    private func updatePDFStatus() {
+        guard let editor else { return }
+        let pages = paper.pdf.pages
+        guard !pages.isEmpty, let i = paper.pdf.pageIndex(atY: visibleRect.midY) else {
+            if editor.pdfPage != 0 { editor.pdfPage = 0 }
+            if !editor.pdfStatus.isEmpty { editor.pdfStatus = "" }
+            return
+        }
+        let n = i + 1
+        if editor.pdfPage != n { editor.pdfPage = n }
+        if n != lastStatusPage { lastStatusPage = n }
+        var status = "\(n): loading"
+        if paper.pdf.isReady(i) {
+            if !jumpTimed { jumpTimed = true; editor.pdfReadyMs = Int((CACurrentMediaTime() - jumpStart) * 1000) }
+            status = "\(n): \(pages[i].source.isEmpty ? "ready" : pages[i].source)"
+        }
+        if editor.pdfStatus != status { editor.pdfStatus = status }
+    }
+
+    /// Show PDF page `n` (1-based) from its top.
+    func goToPDFPage(_ n: Int) {
+        let pages = paper.pdf.pages
+        guard !pages.isEmpty else { return }
+        let p = pages[min(max(n, 1), pages.count) - 1]
+        let z = canvas.zoomScale
+        let maxX = max(0, canvas.contentSize.width - canvas.bounds.width)
+        let maxY = max(0, canvas.contentSize.height - canvas.bounds.height)
+        var x = canvas.contentOffset.x
+        if p.rect.width * z <= canvas.bounds.width { x = min(max(p.rect.midX * z - canvas.bounds.width / 2, 0), maxX) }
+        else if p.rect.minX * z > x + canvas.bounds.width || p.rect.maxX * z < x { x = min(max(p.rect.minX * z, 0), maxX) }
+        let y = min(max((p.rect.minY - 12) * z, 0), maxY)
+        jumpStart = CACurrentMediaTime(); jumpTimed = false
+        canvas.setContentOffset(CGPoint(x: x, y: y), animated: false)
+        visibleChanged(settled: true)
+        remember()
+        updatePDFStatus()
+    }
+
+    /// Put a PDF on this (ordinary) page where you are looking, like the web app's "PDF into this page".
+    func insertPDF(fileId: String, name: String, pages: [[Double]]) {
+        guard var d = doc, let library else { return }
+        let vis = visibleRect
+        let cellW = geometry?.cellWidth ?? Paper.a4Width
+        let w = min(794, max(320, cellW - 80))
+        let entry = Library.pdfEntry(fileId: fileId, name: name, x: Double(max(0, vis.minX) + 40).rounded(), y: Double(max(0, vis.minY) + 40).rounded(), w: w, pages: pages)
+        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
+        d.strokes = current.strokes
+        originals = current.originals
+        d.raw["pdfs"] = .array(d.pdfs + [entry])
+        doc = d
+        let g = PageGeometry(doc: d, isPDFPage: geometry?.isPDF ?? false)
+        geometry = g
+        paper.build(doc: d, geometry: g, store: library.store)
+        fitContent(reset: false)
+        pdfShown(reset: true)
+        dirty = true
+        saveNow()
     }
 
     // MARK: tools
@@ -633,6 +738,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         auto = Self.autoInk(for: p)
         paper.build(doc: d, geometry: g, store: library.store)
         editor?.paper = p
+        pdfShown(reset: false)
         if auto != oldAuto {
             // ink in the paper's colour follows the new page colour
             setDrawingQuietly(InkConvert.drawing(from: current.strokes, auto: auto))
@@ -716,13 +822,23 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !paper.pdf.pages.isEmpty else { return }
+        visibleChanged(settled: false)
+        updatePDFStatus()
+    }
+
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         paper.setZoom(scale)
+        visibleChanged(settled: true)
         remember()
     }
 
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { remember() }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { remember() } }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { visibleChanged(settled: true); remember() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { visibleChanged(settled: true); remember() }
+    }
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { visibleChanged(settled: true); remember() }
 
     private func remember() {
         guard let id = pageId else { return }

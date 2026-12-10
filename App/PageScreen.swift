@@ -15,6 +15,18 @@ struct PageScreen: View {
                        fingerDraws: editor.fingerDraws, ruler: editor.ruler, reading: editor.reading,
                        revision: model.revision, editor: editor, onSaved: { model.didSaveLocally() })
                 .ignoresSafeArea(edges: .bottom)
+                .overlay(alignment: .trailing) {
+                    if editor.showPages && !editor.pdfPages.isEmpty {
+                        PDFPagesPanel().transition(.move(edge: .trailing))
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !editor.pdfPages.isEmpty {
+                        PDFPagePill()
+                            .padding(.trailing, editor.showPages && !editor.pdfPages.isEmpty ? 152 : 16)
+                            .padding(.bottom, 16)
+                    }
+                }
         }
     }
 }

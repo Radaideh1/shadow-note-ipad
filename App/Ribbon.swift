@@ -9,6 +9,8 @@ struct Ribbon: View {
     let pageOpen: Bool
     let addPage: () -> Void
     let addSection: () -> Void
+    /// open the file picker for a PDF: false = as a new page, true = into this page
+    let pickPDF: (Bool) -> Void
     @State private var picture: PhotosPickerItem?
     @State private var eraserOptions = false
     @State private var shapeOptions = false
@@ -47,6 +49,7 @@ struct Ribbon: View {
         Sep()
         RibbonButton("New page", symbol: "doc.badge.plus", showsLabel: true, action: addPage)
         RibbonButton("New section", symbol: "folder.badge.plus", showsLabel: true, action: addSection)
+        RibbonButton("New PDF page", symbol: "doc.richtext", showsLabel: true) { pickPDF(false) }
     }
 
     @ViewBuilder private var insert: some View {
@@ -55,6 +58,11 @@ struct Ribbon: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Picture")
+        Menu {
+            Button { pickPDF(false) } label: { Label("As a new page", systemImage: "doc.badge.plus") }
+            Button { pickPDF(true) } label: { Label("Into this page", systemImage: "doc.on.doc") }
+        } label: { RibbonFace(symbol: "doc.richtext", label: "PDF", showsLabel: true, on: false) }
+        .accessibilityLabel("PDF")
     }
 
     @ViewBuilder private var draw: some View {
