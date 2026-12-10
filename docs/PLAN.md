@@ -30,6 +30,13 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 | ◐ | 1.4 First import: pull every page and file from the server, then check counts match (counts are in Settings; to check on the iPad) |
 | ☑ | 1.5 Settings: server address, pairing code, what is stored (themes come with the page canvas in Phase 2) |
 
+## Look and feel (done)
+| | Task |
+|---|---|
+| ☑ | Same layout as the web app: Bags pane, book pane (sections and pages), top bar with Home / Insert / Draw / View, ribbon, night theme and gold accent |
+| ☑ | View tab: rule lines and colour, margin, page colour, A4 guides, portrait or landscape, zoom, fit, reading mode |
+| ☑ | Insert a picture from Photos; opens the last book and page |
+
 ## Phase 2 — Writing
 | | Task |
 |---|---|
