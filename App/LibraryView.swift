@@ -97,7 +97,7 @@ private struct NodeRow: View {
         if item.type == .page {
             label.tag(item.id as String?)
         } else {
-            DisclosureGroup {
+            DisclosureGroup(isExpanded: Binding(get: { !item.collapsed }, set: { model.setCollapsed(item.id, !$0) })) {
                 ForEach(model.children(of: item.id)) { child in
                     AnyView(NodeRow(item: child, renaming: $renaming, moving: $moving))
                 }

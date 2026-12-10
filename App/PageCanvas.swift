@@ -128,6 +128,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         addInteraction(pencil)
 
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
+
+        isAccessibilityElement = true
+        accessibilityIdentifier = "pageCanvas"
+        accessibilityLabel = "Page"
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -143,7 +147,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         saveNow()
         self.pageId = pageId
         self.library = library
-        let d = library.store.loadDoc(id: pageId) ?? Doc(id: pageId, device: library.device)
+        let d = library.doc(pageId) ?? Doc(id: pageId, device: library.device)
         apply(d, isPDF: isPDF, keepView: false)
     }
 
@@ -152,7 +156,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard revision != lastRevision else { return }
         lastRevision = revision
         guard !dirty, let id = pageId, let library, let cur = doc,
-              let fresh = library.store.loadDoc(id: id), fresh.updatedAt != cur.updatedAt else { return }
+              let fresh = library.doc(id), fresh.updatedAt != cur.updatedAt else { return }
         apply(fresh, isPDF: geometry?.isPDF ?? false, keepView: true)
     }
 
@@ -173,6 +177,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         DispatchQueue.main.async { [weak self] in self?.loading = false }
         setTool(currentTool, force: true)
 
+        updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
     }
 
@@ -268,15 +273,22 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard dirty, let library, var d = doc else { return }
         let saved = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
         d.strokes = saved.strokes
-        do {
-            try library.saveLocal(d)
-        } catch {
-            return // stays dirty; the next change or leaving the page tries again
-        }
         originals = saved.originals
-        doc = library.store.loadDoc(id: d.id) ?? d
         dirty = false
-        onSaved?()
+        // the file is written in the background; iOS is asked for time to finish if the app is closing
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
+        doc = library.saveLocalInBackground(d) { [weak self] ok in
+            if !ok { self?.dirty = true }
+            self?.onSaved?()
+            UIApplication.shared.endBackgroundTask(task)
+        }
+        updateAccessibility()
+    }
+
+    /// For VoiceOver and the automatic tests: how many strokes the page has.
+    private func updateAccessibility() {
+        accessibilityValue = "\(canvas.drawing.strokes.count) strokes"
     }
 
     // MARK: zoom and scroll

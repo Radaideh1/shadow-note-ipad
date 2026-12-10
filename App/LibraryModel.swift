@@ -24,8 +24,14 @@ final class LibraryModel {
         serverAddress = d.string(forKey: "syncAddress") ?? ""
         pairingCode = d.string(forKey: "syncCode") ?? ""
         syncOn = d.bool(forKey: "syncOn")
+        // the automatic tests run on a throw-away library with a few sample pages
+        let uiTest = ProcessInfo.processInfo.arguments.contains("-uitest")
+        if uiTest { syncOn = false }
         do {
-            let lib = Library(store: try FileStore(root: try FileStore.defaultRoot()))
+            let root = uiTest ? FileManager.default.temporaryDirectory.appendingPathComponent("uitest-" + UUID().uuidString)
+                              : try FileStore.defaultRoot()
+            let lib = Library(store: try FileStore(root: root))
+            if uiTest { Self.seed(lib) }
             library = lib
             let engine = SyncEngine(library: lib)
             engine.onLibraryChange = { [weak self] in self?.revision += 1 }
@@ -38,6 +44,19 @@ final class LibraryModel {
         } catch {
             problem = "Could not open your notes folder: \(error.localizedDescription)"
         }
+    }
+
+    private static func seed(_ lib: Library) {
+        guard let bag = try? lib.add(.bag, under: nil, title: "Test bag"),
+              let book = try? lib.add(.book, under: bag.id, title: "Test book"),
+              let sec = try? lib.add(.section, under: book.id, title: "Week 1"),
+              let page = try? lib.add(.page, under: sec.id, title: "Test page"),
+              var d = lib.doc(page.id) else { return }
+        d.raw["paper"] = .object(["rule": "lines-college", "color": "blue", "a4": true, "orient": "p", "margin": true, "bg": .null])
+        d.raw["blocks"] = .array([.object(["id": "b1", "x": 104, "y": 150, "w": 520, "html": "<h1>Ohm قانون أوم</h1><p>V = I × R</p><ul><li>one</li><li>two</li></ul>"])])
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3.5, points: [120, 400, 0.5, 220, 430, 0.7, 320, 410, 0.4]),
+                     Stroke(tool: .hl, color: "#ffe14d", width: 18, points: [110, 178, 0.5, 400, 178, 0.5])]
+        try? lib.saveLocal(d)
     }
 
     // MARK: sync
@@ -163,6 +182,10 @@ final class LibraryModel {
 
     func rename(_ id: String, to title: String) { change(id) { $0.title = title } }
     func setColor(_ id: String, _ hex: String?) { change(id) { $0.color = hex } }
+    func setCollapsed(_ id: String, _ collapsed: Bool) {
+        guard item(id)?.collapsed != collapsed else { return }
+        change(id) { $0.collapsed = collapsed }
+    }
     func delete(_ id: String) { change(id) { $0.deleted = true } }
     func restore(_ id: String) { perform { try $0.restore(id) } }
     func shift(_ id: String, by step: Int) { perform { try $0.shift(id, by: step) } }

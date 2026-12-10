@@ -33,16 +33,35 @@ jobs:
         run: cat "$RUNNER_TEMP/server.log" || true
 
       - name: Make the Xcode project
+        if: always()
         run: |
           brew install xcodegen
           xcodegen generate
 
       - name: Build the app (not signed)
+        if: always()
         run: |
           set -o pipefail
           xcodebuild -project ShadowNote.xcodeproj -scheme ShadowNote -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -n 80
+
+      - name: Open the app in the iPad simulator and write on a page
+        if: always()
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if 'iPad' in x['name']))")
+          echo "Simulator: $UDID"
+          xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
+            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO | tail -n 60
+
+      - name: Keep the simulator results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmokeTest-results
+          path: SmokeTest.xcresult
+          retention-days: 7
 
       - name: Pack ShadowNote.ipa
         run: |

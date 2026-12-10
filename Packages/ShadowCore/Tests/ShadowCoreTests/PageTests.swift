@@ -71,7 +71,7 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(loaded.drawing.strokes.count, 4)
         let back = InkConvert.strokes(from: loaded.drawing, originals: loaded.originals, auto: auto).strokes
         XCTAssertEqual(Set(back.map(\.id)), ["a1", "a2", "a3", "a4"])
-        for s in strokes { XCTAssertEqual(back.first { $0.id == s.id }, s, "stroke \(s.id) must be unchanged") }
+        for s in strokes { XCTAssertEqual(back.first(where: { $0.id == s.id }), s, "stroke \(s.id) must be unchanged") }
     }
 
     func testHighlightersAreDrawnUnderPens() {

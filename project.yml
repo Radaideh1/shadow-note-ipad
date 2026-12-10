@@ -29,8 +29,23 @@ targets:
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  ShadowNoteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: ShadowNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdullah.shadownote.uitests
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ShadowNote
 schemes:
   ShadowNote:
     build:
       targets:
         ShadowNote: all
+    test:
+      targets:
+        - ShadowNoteUITests

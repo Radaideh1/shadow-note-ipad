@@ -114,7 +114,7 @@ public final class SyncEngine {
         }
         var weight = 0
         for id in library.pendingDocs.sorted() {
-            guard let d = library.store.loadDoc(id: id) else { library.clearPending(.docs, id); continue }
+            guard let d = library.doc(id) else { library.clearPending(.docs, id); continue }
             docs.append(d.json); sent["docs:" + id] = d.updatedAt
             weight += d.strokes.count + d.blocks.count
             if docs.count >= maxDocsPerPush || weight > 4000 { break }
@@ -151,7 +151,7 @@ public final class SyncEngine {
         }
         for id in done["docs"]?.array?.compactMap(\.string) ?? [] {
             let sentAt = sent.removeValue(forKey: "docs:" + id)
-            let now = library.store.loadDoc(id: id)?.updatedAt
+            let now = library.doc(id)?.updatedAt
             if sentAt == nil || now == nil || now == sentAt { library.clearPending(.docs, id) }
         }
         for id in done["files"]?.array?.compactMap(\.string) ?? [] {

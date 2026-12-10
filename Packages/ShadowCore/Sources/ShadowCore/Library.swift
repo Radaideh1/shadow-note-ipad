@@ -12,6 +12,10 @@ public final class Library: @unchecked Sendable {
     public private(set) var pendingDocs: Set<String>
     public private(set) var pendingFiles: Set<String>
 
+    /// pages saved here whose file is still being written
+    private var docCache: [String: Doc] = [:]
+    private let io = DispatchQueue(label: "shadow-note.save", qos: .userInitiated)
+
     public init(store: FileStore) {
         self.store = store
         let s = store.loadState()
@@ -120,9 +124,36 @@ public final class Library: @unchecked Sendable {
         var d = doc
         d.touch(device: device)
         try store.save(d)
+        docCache[d.id] = nil
         pendingDocs.insert(d.id)
         persist()
     }
+
+    /// The newest copy of a page, including one that is still being written to disk.
+    public func doc(_ id: String) -> Doc? { docCache[id] ?? store.loadDoc(id: id) }
+
+    /// Save a page changed on this iPad without making you wait: the file is written in the background,
+    /// `done` runs on the main thread when it is on disk. Returns the page as saved.
+    @discardableResult
+    public func saveLocalInBackground(_ doc: Doc, done: @escaping (Bool) -> Void) -> Doc {
+        var d = doc
+        d.touch(device: device)
+        docCache[d.id] = d
+        pendingDocs.insert(d.id)
+        persist()
+        let store = self.store, saved = d
+        io.async {
+            let ok = (try? store.save(saved)) != nil
+            DispatchQueue.main.async { [weak self] in
+                if let self, self.docCache[saved.id]?.updatedAt == saved.updatedAt { self.docCache[saved.id] = nil }
+                done(ok)
+            }
+        }
+        return d
+    }
+
+    /// Wait until every background write is on disk.
+    public func finishWrites() { io.sync {} }
 
     /// Add a file (a PDF) from this iPad.
     public func addFile(_ meta: FileMeta, bytes: Data) throws {
@@ -146,9 +177,10 @@ public final class Library: @unchecked Sendable {
     /// Same rule for pages.
     @discardableResult
     public func merge(_ incoming: Doc) throws -> Bool {
-        if let cur = store.loadDoc(id: incoming.id),
+        if let cur = doc(incoming.id),
            !isNewer(updatedAt: incoming.updatedAt, dev: incoming.dev, than: cur.updatedAt, dev: cur.dev) { return false }
         try store.save(incoming)
+        docCache[incoming.id] = nil
         return true
     }
 

@@ -265,6 +265,26 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(a.state.syncRev, revBefore)
     }
 
+    func testBackgroundSavingIsSafe() throws {
+        let dir = newDir()
+        let lib = Library(store: try FileStore(root: dir))
+        let page = try lib.add(.page, under: nil, title: "P")
+        var d = try XCTUnwrap(lib.doc(page.id))
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3, points: [1, 2, 0.5, 3, 4, 0.5])]
+        var finished = false
+        let saved = lib.saveLocalInBackground(d) { ok in XCTAssertTrue(ok); finished = true }
+        // straight away, before the file is written, the newest copy is what you get
+        XCTAssertEqual(lib.doc(page.id)?.strokes.count, 1)
+        XCTAssertEqual(lib.doc(page.id)?.updatedAt, saved.updatedAt)
+        XCTAssertTrue(lib.isPending(.docs, page.id))
+        lib.finishWrites()
+        let end = Date().addingTimeInterval(5)
+        while !finished && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(lib.store.loadDoc(id: page.id)?.strokes.count, 1)
+        XCTAssertEqual(Library(store: try FileStore(root: dir)).doc(page.id)?.strokes.count, 1, "on disk after a restart")
+    }
+
     func testMoveAndShiftKeepOrder() throws {
         let lib = Library(store: try FileStore(root: newDir()))
         let bag = try lib.add(.bag, under: nil, title: "Bag")
