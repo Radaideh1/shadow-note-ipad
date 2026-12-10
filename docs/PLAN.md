@@ -15,10 +15,10 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 | | Task | Notes |
 |---|---|---|
 | ☑ | 0.1 Repository layout, plan, data contract | `docs/FORMAT.md` is the contract every version follows |
-| ◐ | 0.2 `ShadowCore` package: records, strokes, lossless JSON | Unknown fields are kept, so nothing the web app writes is ever lost |
-| ◐ | 0.3 File storage on the iPad | `Files › On My iPad › Shadow Note`, atomic writes |
-| ◐ | 0.4 App shell that opens and lists the library | |
-| ◐ | 0.5 GitHub builds the app on a Mac and runs the tests on every push | Produces `ShadowNote.ipa` |
+| ☑ | 0.2 `ShadowCore` package: records, strokes, lossless JSON | Unknown fields are kept, so nothing the web app writes is ever lost |
+| ☑ | 0.3 File storage on the iPad | `Files › On My iPad › Shadow Note`, atomic writes |
+| ☑ | 0.4 App shell that opens and lists the library | |
+| ☑ | 0.5 GitHub builds the app on a Mac and runs the tests on every push | Produces `ShadowNote.ipa` |
 | ☐ | 0.6 Install on the iPad with AltStore (free) | One-time setup on your Windows PC |
 
 ## Phase 1 — Library and sync
