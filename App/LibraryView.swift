@@ -10,9 +10,10 @@ struct LibraryView: View {
     @State private var moving: Item?
     @State private var showSettings = false
     @State private var showBin = false
+    @State private var columns: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             List(selection: $selection) {
                 let bags = model.children(of: nil)
                 if bags.isEmpty {
@@ -50,7 +51,7 @@ struct LibraryView: View {
             }
         } detail: {
             if let page = model.item(selection), page.type == .page {
-                PagePlaceholder(page: page)
+                PageScreen(page: page).id(page.id)
             } else {
                 ContentUnavailableView("Choose a page", systemImage: "doc.text",
                                        description: Text("Your notes are saved as files on this iPad: \(model.folderDescription)."))
@@ -66,6 +67,7 @@ struct LibraryView: View {
         }
         .onChange(of: renaming) { _, r in newTitle = r?.title ?? "" }
         .onChange(of: phase) { _, p in if p == .active { model.wake() } }
+        .onChange(of: selection) { _, s in if model.item(s)?.type == .page { columns = .detailOnly } }
         .alert("Something went wrong", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("OK", role: .cancel) { model.problem = nil }
         } message: {

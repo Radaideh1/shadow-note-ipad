@@ -33,13 +33,13 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 ## Phase 2 — Writing
 | | Task |
 |---|---|
-| ☐ | 2.1 Page canvas: fixed board of 6 × 3 A4 pages, smooth zoom and scroll |
-| ☐ | 2.2 PencilKit ink ↔ Shadow Note strokes (both directions, nothing lost) |
-| ☐ | 2.3 Pens and highlighters (one even highlighter layer), colours, widths |
-| ☐ | 2.4 Erasers (stroke / point / all), scribble to erase, lasso move and copy |
-| ☐ | 2.5 Rule lines, grid, dots, page colour, A4 guides (1 4 7 / 2 5 8 / 3 6 9) |
+| ◐ | 2.1 Page canvas: fixed board of 6 × 3 A4 pages, smooth zoom and scroll |
+| ◐ | 2.2 PencilKit ink ↔ Shadow Note strokes (both directions, nothing lost) |
+| ◐ | 2.3 Pens and highlighters (one even highlighter layer), colours, widths |
+| ◐ | 2.4 Erasers (stroke / point / all), scribble to erase, lasso move and copy |
+| ◐ | 2.5 Rule lines, grid, dots, page colour, A4 guides (1 4 7 / 2 5 8 / 3 6 9) |
 | ☐ | 2.6 Hold the pen for the tool wheel; shapes; ruler |
-| ☐ | 2.7 Undo / redo; palm rejection checks (PencilKit does most of it) |
+| ◐ | 2.7 Undo / redo; palm rejection checks (PencilKit does most of it) |
 
 ## Phase 3 — Everything else on a page
 | | Task |

@@ -68,6 +68,12 @@ final class LibraryModel {
 
     func wake() { client?.wake() }
 
+    /// The open page saved its ink: refresh and send it to the server.
+    func didSaveLocally() {
+        revision += 1
+        client?.engine.push()
+    }
+
     func sendEverythingAgain() {
         library?.queueEverything()
         revision += 1
