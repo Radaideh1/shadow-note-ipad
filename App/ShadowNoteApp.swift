@@ -6,7 +6,7 @@ struct ShadowNoteApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryView()
+            MainView()
                 .environment(model)
                 .preferredColorScheme(.dark)
         }

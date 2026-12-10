@@ -30,13 +30,6 @@ let penSpecs = [PenSpec(color: "auto", width: 3.5), PenSpec(color: "#e5534b", wi
                 PenSpec(color: "#4f8ff7", width: 3.5), PenSpec(color: "#3fbf7f", width: 5)]
 let highlighterSpecs = [PenSpec(color: "#ffe14d", width: 18), PenSpec(color: "#7dff9a", width: 18)]
 
-/// Lets the toolbar reach the canvas (undo, redo).
-final class CanvasActions {
-    weak var host: PageCanvasHost?
-    func undo() { host?.undo() }
-    func redo() { host?.redo() }
-}
-
 // MARK: - SwiftUI wrapper
 
 struct PageCanvas: UIViewRepresentable {
@@ -46,22 +39,25 @@ struct PageCanvas: UIViewRepresentable {
     let tool: PenTool
     let fingerDraws: Bool
     let ruler: Bool
+    let reading: Bool
     let revision: Int
-    let actions: CanvasActions
+    let editor: Editor
     let onSaved: () -> Void
-    let onToolChange: (PenTool) -> Void
 
     func makeUIView(context: Context) -> PageCanvasHost {
         let h = PageCanvasHost(frame: .zero)
-        actions.host = h
+        h.editor = editor
+        editor.host = h
         return h
     }
 
     func updateUIView(_ h: PageCanvasHost, context: Context) {
+        h.editor = editor
+        editor.host = h
         h.onSaved = onSaved
-        h.onToolChange = onToolChange
         h.setTool(tool)
         h.setFingerDraws(fingerDraws)
+        h.setReading(reading)
         if h.canvas.isRulerActive != ruler { h.canvas.isRulerActive = ruler }
         // heavy work (reading the page, building the drawing) happens just after SwiftUI's update, never inside it
         let id = pageId, pdf = isPDF, lib = library, rev = revision
@@ -99,7 +95,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var saveWork: DispatchWorkItem?
 
     var onSaved: (() -> Void)?
-    var onToolChange: ((PenTool) -> Void)?
+    weak var editor: Editor?
 
     /// zoom and position per page, for this session
     private static var viewState: [String: (zoom: CGFloat, offset: CGPoint)] = [:]
@@ -171,6 +167,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         geometry = g
         if let bg = d.paper["bg"]?.string, Paper.lightness(bg) > 0.5 { auto = PageTheme.inkOnLight } else { auto = PageTheme.inkOnDark }
         paper.build(doc: d, geometry: g, store: library.store)
+        editor?.paper = d.paper
 
         loading = true
         let loaded = InkConvert.drawing(from: d.strokes, auto: auto)
@@ -258,7 +255,88 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
         let next: PenTool = currentTool == .eraser ? toolBeforeEraser : .eraser
         setTool(next)
-        onToolChange?(next)
+        editor?.tool = next
+    }
+
+    // MARK: reading, zoom, paper, pictures
+
+    func setReading(_ on: Bool) {
+        if canvas.drawingGestureRecognizer.isEnabled == on { canvas.drawingGestureRecognizer.isEnabled = !on }
+    }
+
+    func zoom(by factor: CGFloat) {
+        let z = min(max(canvas.zoomScale * factor, canvas.minimumZoomScale), canvas.maximumZoomScale)
+        canvas.setZoomScale(z, animated: true)
+    }
+
+    /// One A4 page (or the PDF) across the screen.
+    func fitWidth() {
+        guard let g = geometry, bounds.width > 10 else { return }
+        let target = g.isPDF ? bounds.width / CGFloat(g.width) : bounds.width / CGFloat(g.cellWidth)
+        canvas.setZoomScale(min(max(target, canvas.minimumZoomScale), canvas.maximumZoomScale), animated: true)
+    }
+
+    /// Change one paper setting (rule lines, colour, A4 guides, direction, page colour) and save.
+    func setPaper(_ key: String, _ value: JSON) {
+        guard var d = doc, let library else { return }
+        // keep the ink as it is on screen
+        let oldAuto = auto
+        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: oldAuto)
+        d.strokes = current.strokes
+        var p = d.paper
+        p[key] = value
+        d.raw["paper"] = .object(p)
+        doc = d
+        let g = PageGeometry(doc: d, isPDFPage: geometry?.isPDF ?? false)
+        geometry = g
+        if let bg = p["bg"]?.string, Paper.lightness(bg) > 0.5 { auto = PageTheme.inkOnLight } else { auto = PageTheme.inkOnDark }
+        paper.build(doc: d, geometry: g, store: library.store)
+        editor?.paper = p
+        if auto != oldAuto {
+            // ink in the paper's colour follows the new page colour
+            loading = true
+            let loaded = InkConvert.drawing(from: current.strokes, auto: auto)
+            originals = loaded.originals
+            canvas.drawing = loaded.drawing
+            DispatchQueue.main.async { [weak self] in self?.loading = false }
+            setTool(currentTool, force: true)
+        } else {
+            originals = current.originals
+        }
+        fitContent(reset: false)
+        dirty = true
+        saveNow()
+    }
+
+    /// Put a picture in the middle of what you are looking at.
+    func insertPicture(_ data: Data) {
+        guard var d = doc, let image = UIImage(data: data) else { return }
+        let maxSide: CGFloat = 1600
+        let scale = min(1, maxSide / max(image.size.width, image.size.height))
+        let size = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
+        let r = UIGraphicsImageRenderer(size: size)
+        let small = r.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        let hasAlpha: Bool = {
+            guard let a = image.cgImage?.alphaInfo else { return false }
+            return a == .first || a == .last || a == .premultipliedFirst || a == .premultipliedLast
+        }()
+        guard let bytes = hasAlpha ? small.pngData() : small.jpegData(compressionQuality: 0.85) else { return }
+        let src = (hasAlpha ? "data:image/png;base64," : "data:image/jpeg;base64,") + bytes.base64EncodedString()
+        let z = max(canvas.zoomScale, 0.01)
+        let visible = CGRect(x: canvas.contentOffset.x / z, y: canvas.contentOffset.y / z, width: canvas.bounds.width / z, height: canvas.bounds.height / z)
+        let w = min(520, size.width, visible.width * 0.6)
+        let h = w * size.height / size.width
+        let item: JSON = .object(["id": .string(newId()), "x": .number(Double((visible.midX - w / 2).rounded())),
+                                  "y": .number(Double((visible.midY - h / 2).rounded())), "w": .number(Double(w.rounded())),
+                                  "h": .number(Double(h.rounded())), "r": 0, "back": false, "src": .string(src)])
+        d.raw["images"] = .array(d.images + [item])
+        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
+        d.strokes = current.strokes
+        originals = current.originals
+        doc = d
+        if let library { paper.build(doc: d, geometry: geometry ?? PageGeometry(doc: d, isPDFPage: false), store: library.store) }
+        dirty = true
+        saveNow()
     }
 
     // MARK: saving
@@ -299,6 +377,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
+        let pct = Int((canvas.zoomScale * 100).rounded())
+        if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {

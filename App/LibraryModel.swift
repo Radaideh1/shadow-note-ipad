@@ -176,8 +176,23 @@ final class LibraryModel {
 
     // MARK: changes
 
-    func add(_ type: ItemType, under parentId: String?) {
-        perform { try $0.add(type, under: parentId, title: "New \(type.label.lowercased())") }
+    @discardableResult
+    func add(_ type: ItemType, under parentId: String?) -> Item? {
+        var made: Item?
+        perform { made = try $0.add(type, under: parentId, title: type == .page ? "" : "New \(type.label.lowercased())") }
+        return made
+    }
+
+    /// The first book in the tree (bags, then their groups), for when nothing is open yet.
+    func firstBook() -> Item? {
+        func walk(_ parent: String?) -> Item? {
+            for it in children(of: parent) {
+                if it.type == .book { return it }
+                if it.type == .bag || it.type == .group, let b = walk(it.id) { return b }
+            }
+            return nil
+        }
+        return walk(nil)
     }
 
     func rename(_ id: String, to title: String) { change(id) { $0.title = title } }
