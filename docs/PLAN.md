@@ -28,7 +28,7 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 | ☑ | 1.2 Create, rename, move, reorder, delete (with Recycle bin) |
 | ☑ | 1.3 Sync client: same WebSocket protocol as the PC server, pairing code, works offline |
 | ◐ | 1.4 First import: pull every page and file from the server, then check counts match (counts are in Settings; to check on the iPad) |
-| ☑ | 1.5 Settings: server address, pairing code, theme |
+| ☑ | 1.5 Settings: server address, pairing code, what is stored (themes come with the page canvas in Phase 2) |
 
 ## Phase 2 — Writing
 | | Task |
