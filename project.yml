@@ -1,0 +1,34 @@
+name: ShadowNote
+options:
+  bundleIdPrefix: com.abdullah
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  ShadowCore:
+    path: Packages/ShadowCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  ShadowNote:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: ShadowCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdullah.shadownote
+        PRODUCT_NAME: ShadowNote
+        INFOPLIST_FILE: App/Info.plist
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  ShadowNote:
+    build:
+      targets:
+        ShadowNote: all

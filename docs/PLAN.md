@@ -1,0 +1,75 @@
+# Shadow Note for iPad — the plan
+
+The goal: a real iPad app that is **yours** — notes kept as open files on the iPad, a copy on your own
+server, no account with any company, and the best pen experience the iPad can give.
+
+Built with Apple's own tools: **Swift + SwiftUI**, **PencilKit** for ink (the engine behind Apple Notes),
+**PDFKit** for PDFs. It speaks the same data format and sync protocol as the web version, so the iPad app,
+the web app and (later) the Windows app all share one library through your server.
+
+Legend: ☐ to do · ◐ in progress · ☑ done
+
+---
+
+## Phase 0 — Foundation
+| | Task | Notes |
+|---|---|---|
+| ☑ | 0.1 Repository layout, plan, data contract | `docs/FORMAT.md` is the contract every version follows |
+| ◐ | 0.2 `ShadowCore` package: records, strokes, lossless JSON | Unknown fields are kept, so nothing the web app writes is ever lost |
+| ◐ | 0.3 File storage on the iPad | `Files › On My iPad › Shadow Note`, atomic writes |
+| ◐ | 0.4 App shell that opens and lists the library | |
+| ◐ | 0.5 GitHub builds the app on a Mac and runs the tests on every push | Produces `ShadowNote.ipa` |
+| ☐ | 0.6 Install on the iPad with AltStore (free) | One-time setup on your Windows PC |
+
+## Phase 1 — Library and sync
+| | Task |
+|---|---|
+| ☐ | 1.1 Sidebar: bags → book groups → books → sections → pages, with colours |
+| ☐ | 1.2 Create, rename, move, reorder, delete (with Recycle bin) |
+| ☐ | 1.3 Sync client: same WebSocket protocol as the PC server, pairing code, works offline |
+| ☐ | 1.4 First import: pull every page and file from the server, then check counts match |
+| ☐ | 1.5 Settings: server address, pairing code, theme |
+
+## Phase 2 — Writing
+| | Task |
+|---|---|
+| ☐ | 2.1 Page canvas: fixed board of 6 × 3 A4 pages, smooth zoom and scroll |
+| ☐ | 2.2 PencilKit ink ↔ Shadow Note strokes (both directions, nothing lost) |
+| ☐ | 2.3 Pens and highlighters (one even highlighter layer), colours, widths |
+| ☐ | 2.4 Erasers (stroke / point / all), scribble to erase, lasso move and copy |
+| ☐ | 2.5 Rule lines, grid, dots, page colour, A4 guides (1 4 7 / 2 5 8 / 3 6 9) |
+| ☐ | 2.6 Hold the pen for the tool wheel; shapes; ruler |
+| ☐ | 2.7 Undo / redo; palm rejection checks (PencilKit does most of it) |
+
+## Phase 3 — Everything else on a page
+| | Task |
+|---|---|
+| ☐ | 3.1 Text boxes: Arabic and English, headings, lists, to-dos |
+| ☐ | 3.2 Pictures: insert, move, resize, rotate, lock |
+| ☐ | 3.3 Templates: maths, K-maps, logic, all the ESP and IoT parts, your own |
+| ☐ | 3.4 PDF pages (PDFKit) with ink on top, page jump |
+
+## Phase 4 — Output and comfort
+| | Task |
+|---|---|
+| ☐ | 4.1 Print and Save PDF (only A4 pages with writing, column by column) |
+| ☐ | 4.2 Reading mode, two pages side by side (iPad multitasking) |
+| ☐ | 4.3 Search titles and typed text |
+
+## Phase 5 — Safety of your data
+| | Task |
+|---|---|
+| ☐ | 5.1 Full backup to a single file in Files, and restore |
+| ☐ | 5.2 Integrity check on start; a broken file never stops the app |
+| ☐ | 5.3 Move from the web app: compare every page with the server before switching |
+
+## Later
+- **Windows app** — C# with WinUI 3 and Windows Ink, same format and server.
+- **Your own server** — a small home server that keeps everything.
+
+---
+
+## How each step is checked
+- `ShadowCore` has tests that run on GitHub's Mac on every push.
+- The app is built for the iPad on every push; the `.ipa` is attached to the run.
+- Pen feel and anything visual is checked by you on the iPad.

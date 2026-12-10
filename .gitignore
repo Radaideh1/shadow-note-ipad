@@ -1,0 +1,10 @@
+# made by xcodegen from project.yml
+ShadowNote.xcodeproj/
+build/
+Payload/
+*.ipa
+.build/
+.swiftpm/
+DerivedData/
+.DS_Store
+xcuserdata/
