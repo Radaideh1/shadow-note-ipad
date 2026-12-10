@@ -158,7 +158,7 @@ final class SyncTests: XCTestCase {
 
     /// The web app's library, already on the PC server.
     func seed(_ s: FakeServer) {
-        s.put("items", json(#"{"id":"bag1","type":"bag","parentId":null,"order":1,"title":"University","updatedAt":100,"dev":"web-1","createdAt":100,"deleted":false,"collapsed":false,"color":"#e5534b"}"#))
+        s.put("items", json(##"{"id":"bag1","type":"bag","parentId":null,"order":1,"title":"University","updatedAt":100,"dev":"web-1","createdAt":100,"deleted":false,"collapsed":false,"color":"#e5534b"}"##))
         s.put("items", json(#"{"id":"book1","type":"book","parentId":"bag1","order":1,"title":"Digital Logic","updatedAt":100,"dev":"web-1"}"#))
         s.put("items", json(#"{"id":"sec1","type":"section","parentId":"book1","order":1,"title":"Week 1","updatedAt":100,"dev":"web-1"}"#))
         s.put("items", json(#"{"id":"pg1","type":"page","parentId":"sec1","order":1,"title":"K-maps خرائط","updatedAt":100,"dev":"web-1"}"#))
