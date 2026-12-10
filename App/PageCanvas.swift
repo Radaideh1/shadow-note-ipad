@@ -60,11 +60,15 @@ struct PageCanvas: UIViewRepresentable {
     func updateUIView(_ h: PageCanvasHost, context: Context) {
         h.onSaved = onSaved
         h.onToolChange = onToolChange
-        h.load(pageId: pageId, isPDF: isPDF, library: library)
         h.setTool(tool)
         h.setFingerDraws(fingerDraws)
         if h.canvas.isRulerActive != ruler { h.canvas.isRulerActive = ruler }
-        h.reloadIfChanged(revision: revision)
+        // heavy work (reading the page, building the drawing) happens just after SwiftUI's update, never inside it
+        let id = pageId, pdf = isPDF, lib = library, rev = revision
+        DispatchQueue.main.async {
+            h.load(pageId: id, isPDF: pdf, library: lib)
+            h.reloadIfChanged(revision: rev)
+        }
     }
 
     static func dismantleUIView(_ h: PageCanvasHost, coordinator: ()) {
@@ -462,7 +466,7 @@ final class PaperView: UIView {
             let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
             let l = UILabel()
             l.numberOfLines = 0
-            l.attributedText = Self.attributed(html)
+            l.attributedText = RichText.attributed(html)
             let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
             l.frame = CGRect(x: x, y: y, width: w, height: ceil(size.height))
             addSubview(l)
@@ -470,29 +474,6 @@ final class PaperView: UIView {
         }
     }
 
-    private static var htmlCache: [String: NSAttributedString] = [:]
-
-    /// Text boxes are stored as HTML; shown read-only for now.
-    static func attributed(_ html: String) -> NSAttributedString {
-        if let c = htmlCache[html] { return c }
-        var body = html
-        body = body.replacingOccurrences(of: #"<span[^>]*class="todo"[^>]*data-on="1"[^>]*>\s*</span>"#, with: "☑&nbsp;", options: .regularExpression)
-        body = body.replacingOccurrences(of: #"<span[^>]*class="todo"[^>]*>\s*</span>"#, with: "☐&nbsp;", options: .regularExpression)
-        let page = """
-        <html><head><meta charset="utf-8"><style>
-        body{font-family:-apple-system,'Helvetica Neue';font-size:18px;line-height:28px;color:#e9e9eb;margin:0}
-        p,div,li,h1,h2,h3,blockquote{unicode-bidi:plaintext;text-align:start;margin:0}
-        h1{font-size:28px;line-height:36px} h2{font-size:23px;line-height:32px} h3{font-size:20px}
-        code,pre{font-family:Menlo;font-size:15px} a{color:#79b0ff} blockquote{color:#b8b8c0}
-        </style></head><body>\(body)</body></html>
-        """
-        let out = (try? NSAttributedString(data: Data(page.utf8),
-                                           options: [.documentType: NSAttributedString.DocumentType.html,
-                                                     .characterEncoding: String.Encoding.utf8.rawValue],
-                                           documentAttributes: nil)) ?? NSAttributedString(string: html)
-        htmlCache[html] = out
-        return out
-    }
 }
 
 /// One PDF page, drawn in tiles so it stays sharp at every zoom.

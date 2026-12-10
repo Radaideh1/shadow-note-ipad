@@ -5,13 +5,19 @@ final class SmokeTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     func testOpenAPageAndWrite() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
         app.launchArguments = ["-uitest"]
         app.launch()
 
         // the library shows the sample notebook, already open
         let page = app.staticTexts["Test page"]
-        XCTAssertTrue(page.waitForExistence(timeout: 15), "the sample page should be listed")
+        if !page.waitForExistence(timeout: 10) {
+            // the sidebar may be tucked away: open it
+            let show = app.buttons["Show Sidebar"]
+            if show.exists { show.tap() }
+        }
+        XCTAssertTrue(page.waitForExistence(timeout: 10), "the sample page should be listed")
         page.tap()
 
         // the page opens with its ink
@@ -38,7 +44,6 @@ final class SmokeTests: XCTestCase {
         expectation(for: back, evaluatedWith: canvas)
         waitForExpectations(timeout: 10)
 
-        // and the settings open
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Page with ink"
         shot.lifetime = .keepAlways
