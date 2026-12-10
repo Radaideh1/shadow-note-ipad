@@ -81,3 +81,10 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - A simulator test opens the app on an iPad simulator, opens a page, writes a stroke, waits for the save and undoes it.
 - The app is built for the iPad on every push; the `.ipa` is attached to the run.
 - Pen feel and anything visual is checked by you on the iPad.
+
+## Pen tools (done)
+- ☑ Own pen list: add, edit (colour, thickness, pen/highlighter), reorder, delete; first 6 in the wheel
+- ☑ Tool wheel: hold the pen still ~0.45 s → 6 pens + eraser + lasso
+- ☑ Short ruler (520 pt): one finger moves, two turn; lines starting at its edge snap straight
+- ☑ Shapes: line, arrow, rectangle, circle; hold still at the end of a line to straighten
+- ☑ Eraser options: whole stroke / part, erase whole page (undoable), scribble-to-erase switch
