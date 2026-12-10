@@ -1,10 +1,9 @@
 import SwiftUI
 import UIKit
 import PencilKit
-import PDFKit
 import ShadowCore
 
-// MARK: - look and tools
+// MARK: - look
 
 enum PageTheme {
     /// page colour of the night theme (#101012)
@@ -16,19 +15,14 @@ enum PageTheme {
     static let guide = UIColor(red: 212 / 255, green: 167 / 255, blue: 44 / 255, alpha: 1)
 }
 
-enum PenTool: Equatable {
-    case pen(Int), highlighter(Int), eraser, lasso
+/// What the page needs to know about the tool in your hand.
+struct ToolSetup: Equatable {
+    var tool: PenTool
+    var pen: PenDef
+    var pointEraser: Bool
+    var scribble: Bool
+    var shape: InkShapes.Shape
 }
-
-struct PenSpec {
-    let color: String
-    let width: CGFloat
-}
-
-/// The same pens as the web app.
-let penSpecs = [PenSpec(color: "auto", width: 3.5), PenSpec(color: "#e5534b", width: 3.5),
-                PenSpec(color: "#4f8ff7", width: 3.5), PenSpec(color: "#3fbf7f", width: 5)]
-let highlighterSpecs = [PenSpec(color: "#ffe14d", width: 18), PenSpec(color: "#7dff9a", width: 18)]
 
 // MARK: - SwiftUI wrapper
 
@@ -36,7 +30,7 @@ struct PageCanvas: UIViewRepresentable {
     let pageId: String
     let isPDF: Bool
     let library: Library
-    let tool: PenTool
+    let setup: ToolSetup
     let fingerDraws: Bool
     let ruler: Bool
     let reading: Bool
@@ -55,10 +49,10 @@ struct PageCanvas: UIViewRepresentable {
         h.editor = editor
         editor.host = h
         h.onSaved = onSaved
-        h.setTool(tool)
+        h.apply(setup)
         h.setFingerDraws(fingerDraws)
         h.setReading(reading)
-        if h.canvas.isRulerActive != ruler { h.canvas.isRulerActive = ruler }
+        h.setRuler(ruler)
         // heavy work (reading the page, building the drawing) happens just after SwiftUI's update, never inside it
         let id = pageId, pdf = isPDF, lib = library, rev = revision
         DispatchQueue.main.async {
@@ -74,11 +68,13 @@ struct PageCanvas: UIViewRepresentable {
 
 // MARK: - the canvas
 
-/// PencilKit canvas over the page (rule lines, A4 guides, PDF pages, pictures, text).
+/// PencilKit canvas over the page. On top of PencilKit it adds shapes, hold-to-straighten, scribble-to-erase,
+/// the tool wheel (hold the pen still), a short ruler that lines snap to, and erase-all.
 /// Ink is saved a moment after you stop writing, when you leave the page and when the app goes to the background.
-final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate {
+final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
     let canvas = PKCanvasView()
     private let paper = PaperView()
+    private let ruler = RulerView()
 
     private(set) var pageId: String?
     private var library: Library?
@@ -86,13 +82,50 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var geometry: PageGeometry?
     private var originals: InkConvert.Originals = [:]
     private var auto: UIColor = PageTheme.inkOnDark
-    private var currentTool: PenTool = .pen(0)
-    private var toolBeforeEraser: PenTool = .pen(0)
+    private var setup: ToolSetup?
+    private var reading = false
+    private var fingerDraws = false
     private var loading = false
     private var dirty = false
     private var needsViewReset = false
     private var lastRevision = -1
     private var saveWork: DispatchWorkItem?
+    /// the drawing as it was after the last change we saw (to find the stroke just made)
+    private var lastDrawing = PKDrawing()
+    /// a small dot made while the tool wheel opened is taken away until this time
+    private var wheelGuardUntil = Date.distantPast
+    private var wheel: ToolWheel?
+
+    private lazy var wheelPress: UILongPressGestureRecognizer = {
+        let g = UILongPressGestureRecognizer(target: self, action: #selector(wheelPressed(_:)))
+        g.minimumPressDuration = 0.45
+        g.allowableMovement = 5
+        g.delegate = self
+        return g
+    }()
+
+    private lazy var shapePan: UIPanGestureRecognizer = {
+        let g = UIPanGestureRecognizer(target: self, action: #selector(shapePanned(_:)))
+        g.maximumNumberOfTouches = 1
+        g.delegate = self
+        return g
+    }()
+    private lazy var rulerPan: UIPanGestureRecognizer = {
+        let g = UIPanGestureRecognizer(target: self, action: #selector(rulerPanned(_:)))
+        g.maximumNumberOfTouches = 1
+        g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        g.delegate = self
+        return g
+    }()
+    private lazy var rulerTurn: UIRotationGestureRecognizer = {
+        let g = UIRotationGestureRecognizer(target: self, action: #selector(rulerTurned(_:)))
+        g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        g.delegate = self
+        return g
+    }()
+    private var shapeStart: CGPoint?
+    private var scrollBeforeShapes: (types: [NSNumber], touches: Int)?
+    private var shapePreview: CAShapeLayer?
 
     var onSaved: (() -> Void)?
     weak var editor: Editor?
@@ -123,6 +156,16 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.isUserInteractionEnabled = false
         canvas.insertSubview(paper, at: 0)
 
+        canvas.addGestureRecognizer(wheelPress)
+        canvas.addGestureRecognizer(shapePan)
+        shapePan.isEnabled = false
+        updateTouchTypes()
+
+        ruler.isHidden = true
+        addSubview(ruler)
+        addGestureRecognizer(rulerPan)
+        addGestureRecognizer(rulerTurn)
+
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         addInteraction(pencil)
@@ -148,7 +191,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         self.pageId = pageId
         self.library = library
         let d = library.doc(pageId) ?? Doc(id: pageId, device: library.device)
-        apply(d, isPDF: isPDF, keepView: false)
+        show(d, isPDF: isPDF, keepView: false)
     }
 
     /// Something arrived from the server: show it, unless you are in the middle of writing here.
@@ -157,29 +200,39 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         lastRevision = revision
         guard !dirty, let id = pageId, let library, let cur = doc,
               let fresh = library.doc(id), fresh.updatedAt != cur.updatedAt else { return }
-        apply(fresh, isPDF: geometry?.isPDF ?? false, keepView: true)
+        show(fresh, isPDF: geometry?.isPDF ?? false, keepView: true)
     }
 
-    private func apply(_ d: Doc, isPDF: Bool, keepView: Bool) {
+    private func show(_ d: Doc, isPDF: Bool, keepView: Bool) {
         guard let library else { return }
         doc = d
         let g = PageGeometry(doc: d, isPDFPage: isPDF)
         geometry = g
-        if let bg = d.paper["bg"]?.string, Paper.lightness(bg) > 0.5 { auto = PageTheme.inkOnLight } else { auto = PageTheme.inkOnDark }
+        auto = Self.autoInk(for: d.paper)
         paper.build(doc: d, geometry: g, store: library.store)
         editor?.paper = d.paper
 
-        loading = true
-        let loaded = InkConvert.drawing(from: d.strokes, auto: auto)
-        originals = loaded.originals
-        canvas.drawing = loaded.drawing
+        setDrawingQuietly(InkConvert.drawing(from: d.strokes, auto: auto))
         canvas.undoManager?.removeAllActions()
         dirty = false
-        DispatchQueue.main.async { [weak self] in self?.loading = false }
-        setTool(currentTool, force: true)
 
         updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
+    }
+
+    /// Put a drawing on the canvas without counting it as your writing; re-applies the pen (its "auto" colour may change).
+    private func setDrawingQuietly(_ loaded: InkConvert.Loaded) {
+        loading = true
+        originals = loaded.originals
+        canvas.drawing = loaded.drawing
+        lastDrawing = loaded.drawing
+        DispatchQueue.main.async { [weak self] in self?.loading = false }
+        if let s = setup { setup = nil; apply(s) }
+    }
+
+    static func autoInk(for paper: [String: JSON]) -> UIColor {
+        if let bg = paper["bg"]?.string, Paper.lightness(bg) > 0.5 { return PageTheme.inkOnLight }
+        return PageTheme.inkOnDark
     }
 
     override func layoutSubviews() {
@@ -188,6 +241,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             needsViewReset = false
             fitContent(reset: true)
         }
+        if !ruler.isHidden { ruler.keepInside(bounds) }
+        if let wheel { wheel.frame = bounds }
     }
 
     /// Size the scrollable area to the board and choose a sensible zoom.
@@ -217,36 +272,106 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let maxX = max(0, canvas.contentSize.width - canvas.bounds.width)
         let maxY = max(0, canvas.contentSize.height - canvas.bounds.height)
         canvas.contentOffset = CGPoint(x: min(max(offset.x, 0), maxX), y: min(max(offset.y, 0), maxY))
+        let pct = Int((zoom * 100).rounded())
+        if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
     // MARK: tools
 
-    func setTool(_ t: PenTool, force: Bool = false) {
-        guard force || t != currentTool else { return }
-        if t != .eraser { toolBeforeEraser = t }
-        currentTool = t
-        switch t {
-        case .pen(let i):
-            let s = penSpecs[min(max(i, 0), penSpecs.count - 1)]
-            canvas.tool = PKInkingTool(.pen, color: color(s.color), width: s.width)
-        case .highlighter(let i):
-            let s = highlighterSpecs[min(max(i, 0), highlighterSpecs.count - 1)]
-            canvas.tool = PKInkingTool(.marker, color: color(s.color), width: s.width)
+    func apply(_ s: ToolSetup) {
+        guard s != setup else { return }
+        setup = s
+        switch s.tool {
+        case .ink, .shape:
+            canvas.tool = PKInkingTool(s.pen.highlighter ? .marker : .pen, color: color(s.pen.color), width: CGFloat(s.pen.width))
         case .eraser:
-            canvas.tool = PKEraserTool(.vector)
+            canvas.tool = PKEraserTool(s.pointEraser ? .bitmap : .vector)
         case .lasso:
             canvas.tool = PKLassoTool()
         }
+        updateGestures()
+    }
+
+    private func color(_ name: String) -> UIColor {
+        name == "auto" ? auto : (InkConvert.color(hex: name) ?? auto)
     }
 
     func setFingerDraws(_ on: Bool) {
         let policy: PKCanvasViewDrawingPolicy = on ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
-        accessibilityLabel = on ? "Page, finger drawing" : "Page"
+        let label = on ? "Page, finger drawing" : "Page"
+        if accessibilityLabel != label { accessibilityLabel = label }
+        guard on != fingerDraws else { return }
+        fingerDraws = on
+        updateTouchTypes()
+        if setup?.tool == .shape { canvas.panGestureRecognizer.minimumNumberOfTouches = on ? 2 : 1 }
     }
 
-    private func color(_ name: String) -> UIColor {
-        name == "auto" ? auto : (InkConvert.color(hex: name) ?? auto)
+    func setReading(_ on: Bool) {
+        guard on != reading else { return }
+        reading = on
+        updateGestures()
+    }
+
+    /// PencilKit draws ink; in Shape mode our own drag draws instead; nothing draws in reading mode.
+    private func updateGestures() {
+        let shapeMode = setup?.tool == .shape
+        let draws = !reading && !shapeMode
+        if canvas.drawingGestureRecognizer.isEnabled != draws { canvas.drawingGestureRecognizer.isEnabled = draws }
+        let shapes = !reading && shapeMode
+        if shapePan.isEnabled != shapes { shapePan.isEnabled = shapes }
+        // while drawing shapes the pen never scrolls, and with finger drawing on, scrolling takes two fingers
+        let pan = canvas.panGestureRecognizer
+        if shapes {
+            if scrollBeforeShapes == nil { scrollBeforeShapes = (pan.allowedTouchTypes, pan.minimumNumberOfTouches) }
+            pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            pan.minimumNumberOfTouches = fingerDraws ? 2 : 1
+        } else if let saved = scrollBeforeShapes {
+            pan.allowedTouchTypes = saved.types
+            pan.minimumNumberOfTouches = saved.touches
+            scrollBeforeShapes = nil
+        }
+        if wheelPress.isEnabled == reading { wheelPress.isEnabled = !reading }
+    }
+
+    private func updateTouchTypes() {
+        var types = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        if fingerDraws { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
+        wheelPress.allowedTouchTypes = types
+        shapePan.allowedTouchTypes = types
+    }
+
+    private func isRulerGesture(_ g: UIGestureRecognizer) -> Bool { g === rulerPan || g === rulerTurn }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if g === wheelPress || other === wheelPress { return true }
+        return isRulerGesture(g) && isRulerGesture(other)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if isRulerGesture(g) { return ruler.contains(touch.location(in: self), in: self) }
+        return true
+    }
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if isRulerGesture(g) { return ruler.contains(g.location(in: self), in: self) }
+        return super.gestureRecognizerShouldBegin(g)
+    }
+
+    /// Fingers on the ruler move it instead of scrolling the page.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        !ruler.isHidden && isRulerGesture(g) && (other === canvas.panGestureRecognizer || other === canvas.pinchGestureRecognizer)
+    }
+
+    @objc private func rulerPanned(_ g: UIPanGestureRecognizer) {
+        ruler.move(by: g.translation(in: self))
+        g.setTranslation(.zero, in: self)
+        if g.state == .ended { ruler.keepInside(bounds) }
+    }
+
+    @objc private func rulerTurned(_ g: UIRotationGestureRecognizer) {
+        ruler.turn(by: g.rotation, ended: g.state == .ended)
+        g.rotation = 0
     }
 
     func undo() { canvas.undoManager?.undo() }
@@ -254,16 +379,239 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Double-tap on the Apple Pencil: eraser and back.
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
-        let next: PenTool = currentTool == .eraser ? toolBeforeEraser : .eraser
-        setTool(next)
-        editor?.tool = next
+        guard let editor else { return }
+        if editor.tool == .eraser { editor.select(.ink(editor.currentPen.id)) } else { editor.select(.eraser) }
     }
 
-    // MARK: reading, zoom, paper, pictures
+    // MARK: changes we make to the drawing
 
-    func setReading(_ on: Bool) {
-        if canvas.drawingGestureRecognizer.isEnabled == on { canvas.drawingGestureRecognizer.isEnabled = !on }
+    /// Swap the drawing for another one, with undo and redo.
+    private func replaceDrawing(_ new: PKDrawing, undoTo old: PKDrawing, name: String) {
+        if let um = canvas.undoManager {
+            um.registerUndo(withTarget: self) { host in host.replaceDrawing(old, undoTo: new, name: name) }
+            um.setActionName(name)
+        }
+        lastDrawing = new
+        canvas.drawing = new
     }
+
+    func eraseAll() {
+        guard !canvas.drawing.strokes.isEmpty else { return }
+        replaceDrawing(PKDrawing(), undoTo: canvas.drawing, name: "Erase all")
+    }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        let before = lastDrawing
+        let now = canvas.drawing
+        lastDrawing = now
+        guard !loading else { return }
+        if now.strokes.count == before.strokes.count + 1, let stroke = now.strokes.last,
+           afterNewStroke(stroke, before: before) {
+            return // the drawing was replaced, which reports the change again
+        }
+        markChanged()
+    }
+
+    /// Straighten, snap to the ruler, scribble out or drop a stray dot. True when it replaced the drawing.
+    private func afterNewStroke(_ stroke: PKStroke, before: PKDrawing) -> Bool {
+        let pts = points(of: stroke)
+        guard pts.count >= 2 else { return false }
+
+        // a dot left behind while the tool wheel opened
+        if Date() < wheelGuardUntil {
+            let b = InkShapes.bounds(pts)
+            if b.maxX - b.minX < 12 && b.maxY - b.minY < 12 {
+                loading = true
+                canvas.drawing = before
+                lastDrawing = before
+                DispatchQueue.main.async { [weak self] in self?.loading = false }
+                return true
+            }
+        }
+
+        let isMarker = stroke.ink.inkType == .marker
+
+        // scribble over ink to erase it
+        if !isMarker, setup?.scribble == true, setup?.tool != .shape, InkShapes.isScribble(pts) {
+            let hit = InkShapes.covered(by: pts, strokes: before.strokes.map { points(of: $0) })
+            if !hit.isEmpty {
+                let gone = Set(hit)
+                let kept = before.strokes.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
+                replaceDrawing(PKDrawing(strokes: kept), undoTo: before, name: "Scribble out")
+                return true
+            }
+        }
+
+        // the ruler: a line that starts by its edge becomes straight along it
+        if !ruler.isHidden, let line = snapToRuler(pts, width: Double(medianWidth(stroke))) {
+            replaceDrawing(PKDrawing(strokes: before.strokes + [straightStroke(line, like: stroke)]), undoTo: before, name: "Ruler line")
+            return true
+        }
+
+        // hold the pen still at the end of a line and it becomes straight
+        if InkShapes.heldStillAtEnd(pts) {
+            replaceDrawing(PKDrawing(strokes: before.strokes + [straightStroke(InkShapes.straight(pts), like: stroke)]), undoTo: before, name: "Straight line")
+            return true
+        }
+        return false
+    }
+
+    /// The stroke's points in page units, with their times.
+    private func points(of s: PKStroke) -> [InkShapes.P] {
+        s.path.map { p in
+            let l = p.location.applying(s.transform)
+            return InkShapes.P(Double(l.x), Double(l.y), p.timeOffset)
+        }
+    }
+
+    private func medianWidth(_ s: PKStroke) -> CGFloat {
+        let w = s.path.map(\.size.width).sorted()
+        return w.isEmpty ? 3 : w[w.count / 2]
+    }
+
+    private func makeStroke(_ line: [InkShapes.P], ink: PKInk, width: CGFloat) -> PKStroke {
+        let pts = line.enumerated().map { i, p in
+            PKStrokePoint(location: CGPoint(x: p.x, y: p.y), timeOffset: TimeInterval(i) * 0.01, size: CGSize(width: width, height: width),
+                          opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        return PKStroke(ink: ink, path: PKStrokePath(controlPoints: pts, creationDate: Date()), transform: .identity, mask: nil)
+    }
+
+    private func straightStroke(_ line: [InkShapes.P], like s: PKStroke) -> PKStroke {
+        makeStroke(line, ink: s.ink, width: medianWidth(s))
+    }
+
+    // MARK: shapes
+
+    @objc private func shapePanned(_ g: UIPanGestureRecognizer) {
+        let z = max(canvas.zoomScale, 0.01)
+        let loc = g.location(in: canvas)
+        let p = CGPoint(x: loc.x / z, y: loc.y / z)
+        switch g.state {
+        case .began:
+            let t = g.translation(in: canvas)
+            shapeStart = CGPoint(x: (loc.x - t.x) / z, y: (loc.y - t.y) / z)
+            updatePreview(to: p)
+        case .changed:
+            updatePreview(to: p)
+        case .ended:
+            commitShape(to: p)
+        default:
+            clearPreview()
+        }
+    }
+
+    private func shapeLines(to p: CGPoint) -> [[InkShapes.P]] {
+        guard let a = shapeStart, let s = setup else { return [] }
+        return InkShapes.shape(s.shape, from: InkShapes.P(Double(a.x), Double(a.y)), to: InkShapes.P(Double(p.x), Double(p.y)), width: s.pen.width)
+    }
+
+    private func updatePreview(to p: CGPoint) {
+        guard let s = setup else { return }
+        let layer: CAShapeLayer
+        if let l = shapePreview { layer = l } else {
+            layer = CAShapeLayer()
+            layer.fillColor = nil
+            layer.lineCap = .round
+            layer.lineJoin = .round
+            paper.layer.addSublayer(layer)
+            shapePreview = layer
+        }
+        layer.strokeColor = color(s.pen.color).withAlphaComponent(s.pen.highlighter ? 0.45 : 1).cgColor
+        layer.lineWidth = CGFloat(s.pen.width)
+        let path = CGMutablePath()
+        for line in shapeLines(to: p) {
+            guard let f = line.first else { continue }
+            path.move(to: CGPoint(x: f.x, y: f.y))
+            for q in line.dropFirst() { path.addLine(to: CGPoint(x: q.x, y: q.y)) }
+        }
+        layer.path = path
+    }
+
+    private func clearPreview() {
+        shapePreview?.removeFromSuperlayer()
+        shapePreview = nil
+        shapeStart = nil
+    }
+
+    private func commitShape(to p: CGPoint) {
+        defer { clearPreview() }
+        guard let s = setup, let a = shapeStart, hypot(p.x - a.x, p.y - a.y) > 3 else { return }
+        let ink = PKInk(s.pen.highlighter ? .marker : .pen, color: color(s.pen.color))
+        let made = shapeLines(to: p).map { makeStroke($0, ink: ink, width: CGFloat(s.pen.width)) }
+        let before = canvas.drawing
+        replaceDrawing(PKDrawing(strokes: before.strokes + made), undoTo: before, name: "Shape")
+    }
+
+    // MARK: tool wheel
+
+    @objc private func wheelPressed(_ g: UILongPressGestureRecognizer) {
+        let p = g.location(in: self)
+        switch g.state {
+        case .began:
+            guard !reading, let editor else { return }
+            // stop the stroke (or shape) that just began under the pen
+            wheelGuardUntil = Date().addingTimeInterval(1.2)
+            canvas.drawingGestureRecognizer.isEnabled = false
+            shapePan.isEnabled = false
+            clearPreview()
+            updateGestures()
+            openWheel(at: p, editor: editor)
+        case .changed:
+            wheel?.track(p)
+        case .ended:
+            wheel?.release(at: p)
+        default:
+            break
+        }
+    }
+
+    private func openWheel(at p: CGPoint, editor: Editor) {
+        wheel?.removeFromSuperview()
+        var items: [ToolWheel.Item] = editor.pens.prefix(6).map { pen in
+            ToolWheel.Item(tool: .ink(pen.id), label: editor.name(of: pen), color: color(pen.color), highlighter: pen.highlighter, symbol: nil)
+        }
+        items.append(ToolWheel.Item(tool: .eraser, label: "Eraser", color: nil, highlighter: false, symbol: "eraser"))
+        items.append(ToolWheel.Item(tool: .lasso, label: "Lasso", color: nil, highlighter: false, symbol: "lasso"))
+        let current: PenTool = editor.tool == .shape ? .ink(editor.currentPen.id) : editor.tool
+        let w = ToolWheel(frame: bounds, center: p, items: items, current: current)
+        w.onPick = { [weak self] t in
+            if let t { self?.editor?.pickFromWheel(t) }
+            self?.wheel?.removeFromSuperview()
+            self?.wheel = nil
+        }
+        addSubview(w)
+        wheel = w
+    }
+
+    // MARK: ruler
+
+    func setRuler(_ on: Bool) {
+        guard on == ruler.isHidden else { return }
+        ruler.isHidden = !on
+        if on {
+            ruler.keepInside(bounds)
+            bringSubviewToFront(ruler)
+            if let wheel { bringSubviewToFront(wheel) }
+        }
+    }
+
+    /// A stroke that starts within reach of the ruler's edge, as a straight line along that edge (page units).
+    private func snapToRuler(_ pts: [InkShapes.P], width: Double) -> [InkShapes.P]? {
+        let z = Double(max(canvas.zoomScale, 0.01))
+        func page(_ q: CGPoint) -> InkShapes.P {
+            let c = convert(q, to: canvas) // includes the scroll position
+            return InkShapes.P(Double(c.x) / z, Double(c.y) / z)
+        }
+        for edge in ruler.edges(in: self) {
+            if let line = InkShapes.snap(pts, edge: page(edge.0), page(edge.1), reach: 24 / z, offset: width / 2 + 1 / z) {
+                return line
+            }
+        }
+        return nil
+    }
+
+    // MARK: zoom, paper, pictures
 
     func zoom(by factor: CGFloat) {
         let z = min(max(canvas.zoomScale * factor, canvas.minimumZoomScale), canvas.maximumZoomScale)
@@ -280,7 +628,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// Change one paper setting (rule lines, colour, A4 guides, direction, page colour) and save.
     func setPaper(_ key: String, _ value: JSON) {
         guard var d = doc, let library else { return }
-        // keep the ink as it is on screen
         let oldAuto = auto
         let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: oldAuto)
         d.strokes = current.strokes
@@ -290,17 +637,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         doc = d
         let g = PageGeometry(doc: d, isPDFPage: geometry?.isPDF ?? false)
         geometry = g
-        if let bg = p["bg"]?.string, Paper.lightness(bg) > 0.5 { auto = PageTheme.inkOnLight } else { auto = PageTheme.inkOnDark }
+        auto = Self.autoInk(for: p)
         paper.build(doc: d, geometry: g, store: library.store)
         editor?.paper = p
         if auto != oldAuto {
             // ink in the paper's colour follows the new page colour
-            loading = true
-            let loaded = InkConvert.drawing(from: current.strokes, auto: auto)
-            originals = loaded.originals
-            canvas.drawing = loaded.drawing
-            DispatchQueue.main.async { [weak self] in self?.loading = false }
-            setTool(currentTool, force: true)
+            setDrawingQuietly(InkConvert.drawing(from: current.strokes, auto: auto))
         } else {
             originals = current.originals
         }
@@ -315,8 +657,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let maxSide: CGFloat = 1600
         let scale = min(1, maxSide / max(image.size.width, image.size.height))
         let size = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
-        let r = UIGraphicsImageRenderer(size: size)
-        let small = r.image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        let small = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
         let hasAlpha: Bool = {
             guard let a = image.cgImage?.alphaInfo else { return false }
             return a == .first || a == .last || a == .premultipliedFirst || a == .premultipliedLast
@@ -342,9 +683,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     // MARK: saving
 
-    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        guard !loading else { return }
+    private func markChanged() {
         dirty = true
+        updateAccessibility()
         saveWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.saveNow() }
         saveWork = w
@@ -394,224 +735,4 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard let id = pageId else { return }
         Self.viewState[id] = (canvas.zoomScale, canvas.contentOffset)
     }
-}
-
-// MARK: - what is under the ink
-
-/// Rule lines, A4 guides, PDF pages, pictures and text, in page units; scaled with the canvas.
-final class PaperView: UIView {
-    private var labels: [UILabel] = []
-    private var guideTexts: [CATextLayer] = []
-    private var pdfDocs: [String: PDFDocument] = [:]
-
-    func build(doc: Doc, geometry g: PageGeometry, store: FileStore) {
-        subviews.forEach { $0.removeFromSuperview() }
-        layer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        labels.removeAll(); guideTexts.removeAll()
-
-        bounds = CGRect(x: 0, y: 0, width: g.width, height: g.height)
-        layer.position = .zero
-        if let bg = doc.paper["bg"]?.string, let c = InkConvert.color(hex: bg) { backgroundColor = c } else { backgroundColor = PageTheme.paper }
-
-        if !g.isPDF {
-            addRules(doc: doc, geometry: g)
-            if doc.paper["a4"]?.truthy == true { addGuides(g) }
-        }
-        addPDFPages(g, store: store)
-        addImages(doc)
-        addText(doc)
-    }
-
-    /// Re-render text sharply after zooming.
-    func setZoom(_ z: CGFloat) {
-        let s = min(max(z, 1), 4) * UIScreen.main.scale
-        for l in labels where l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
-        for t in guideTexts { t.contentsScale = s }
-    }
-
-    private func addRules(doc: Doc, geometry g: PageGeometry) {
-        let rule = Paper.rule(doc.paper["rule"]?.string)
-        guard rule.kind != .none else { return }
-        let (r, gr, b, a) = Paper.ruleColor(doc.paper["color"]?.string)
-        let col = UIColor(red: CGFloat(r), green: CGFloat(gr), blue: CGFloat(b), alpha: CGFloat(a)).cgColor
-        let sp = CGFloat(rule.spacing), W = CGFloat(g.width), H = CGFloat(g.height)
-        let path = CGMutablePath()
-        let shape = CAShapeLayer()
-        shape.fillColor = nil
-        shape.strokeColor = col
-        switch rule.kind {
-        case .dots:
-            var y: CGFloat = 1.5
-            while y < H { path.move(to: CGPoint(x: 1.5, y: y)); path.addLine(to: CGPoint(x: W, y: y)); y += sp }
-            shape.lineWidth = 2.8
-            shape.lineCap = .round
-            shape.lineDashPattern = [0, NSNumber(value: Double(sp))]
-        default:
-            var y = sp - 0.5
-            while y < H { path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: W, y: y)); y += sp }
-            if rule.kind == .grid {
-                var x = sp - 0.5
-                while x < W { path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: H)); x += sp }
-            }
-            shape.lineWidth = 1
-        }
-        shape.path = path
-        layer.addSublayer(shape)
-
-        if rule.kind == .lines, doc.paper["margin"]?.bool != false, doc.paper["a4"]?.truthy != true {
-            let m = CALayer()
-            m.frame = CGRect(x: 52, y: 0, width: 1.5, height: H)
-            m.backgroundColor = UIColor(red: 229 / 255, green: 83 / 255, blue: 75 / 255, alpha: 0.5).cgColor
-            layer.addSublayer(m)
-        }
-    }
-
-    private func addGuides(_ g: PageGeometry) {
-        let pw = CGFloat(g.cellWidth), ph = CGFloat(g.cellHeight)
-        let cells = CGMutablePath(), margins = CGMutablePath()
-        for c in 0..<g.columns {
-            for r in 0..<g.rows {
-                let x = CGFloat(c) * pw, y = CGFloat(r) * ph
-                cells.addRect(CGRect(x: x + 0.5, y: y + 0.5, width: pw - 1, height: ph - 1))
-                margins.addRect(CGRect(x: x + 96, y: y + 48, width: pw - 192, height: ph - 96))
-                let t = CATextLayer()
-                t.string = "A4 · \(g.cellNumber(column: c, row: r))"
-                t.fontSize = 12
-                t.font = UIFont.systemFont(ofSize: 12, weight: .medium)
-                t.foregroundColor = PageTheme.guide.withAlphaComponent(0.6).cgColor
-                t.alignmentMode = .right
-                t.frame = CGRect(x: x + pw - 14 - 120, y: y + ph - 28, width: 120, height: 16)
-                t.contentsScale = UIScreen.main.scale
-                layer.addSublayer(t)
-                guideTexts.append(t)
-            }
-        }
-        let a = CAShapeLayer()
-        a.path = cells; a.fillColor = nil; a.lineWidth = 1.5
-        a.strokeColor = PageTheme.guide.withAlphaComponent(0.55).cgColor
-        a.lineDashPattern = [9, 7]
-        layer.addSublayer(a)
-        let m = CAShapeLayer()
-        m.path = margins; m.fillColor = nil; m.lineWidth = 1
-        m.strokeColor = PageTheme.guide.withAlphaComponent(0.35).cgColor
-        m.lineDashPattern = [2, 6]
-        layer.addSublayer(m)
-    }
-
-    private func addPDFPages(_ g: PageGeometry, store: FileStore) {
-        for r in g.pdfPages {
-            let frame = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
-            if pdfDocs[r.file] == nil, let url = store.fileURL(id: r.file), let d = PDFDocument(url: url) { pdfDocs[r.file] = d }
-            if let d = pdfDocs[r.file], let page = d.page(at: r.index) {
-                addSubview(PDFPageTileView(page: page, frame: frame))
-            } else {
-                let missing = UIView(frame: frame)
-                missing.backgroundColor = UIColor(white: 0.93, alpha: 1)
-                let l = UILabel(frame: missing.bounds.insetBy(dx: 20, dy: 20))
-                l.text = "This PDF is still on its way from your server."
-                l.textAlignment = .center
-                l.textColor = .darkGray
-                l.numberOfLines = 0
-                missing.addSubview(l)
-                addSubview(missing)
-            }
-        }
-    }
-
-    private func addImages(_ doc: Doc) {
-        for o in doc.images {
-            guard let src = o["src"]?.string else { continue }
-            let frame = CGRect(x: o["x"]?.double ?? 0, y: o["y"]?.double ?? 0, width: o["w"]?.double ?? 10, height: o["h"]?.double ?? 10)
-            let v: UIView
-            if src.hasPrefix("data:image/svg"), let svg = Self.dataURL(src).flatMap({ String(data: $0, encoding: .utf8) }) {
-                v = SVGTemplateView(frame: frame, svg: svg)
-            } else if let data = Self.dataURL(src), let img = UIImage(data: data) {
-                let iv = UIImageView(frame: frame)
-                iv.image = img
-                iv.contentMode = .scaleToFill
-                v = iv
-            } else { continue }
-            if let deg = o["r"]?.double, deg != 0 { v.transform = CGAffineTransform(rotationAngle: CGFloat(deg * .pi / 180)) }
-            addSubview(v)
-        }
-    }
-
-    static func dataURL(_ src: String) -> Data? {
-        guard let comma = src.firstIndex(of: ",") else { return nil }
-        return Data(base64Encoded: String(src[src.index(after: comma)...]), options: .ignoreUnknownCharacters)
-    }
-
-    private func addText(_ doc: Doc) {
-        for b in doc.blocks {
-            guard let html = b["html"]?.string, !html.isEmpty else { continue }
-            let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
-            let l = UILabel()
-            l.numberOfLines = 0
-            l.attributedText = RichText.attributed(html)
-            let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-            l.frame = CGRect(x: x, y: y, width: w, height: ceil(size.height))
-            addSubview(l)
-            labels.append(l)
-        }
-    }
-
-}
-
-/// One PDF page, drawn in tiles so it stays sharp at every zoom.
-final class PDFPageTileView: UIView {
-    override class var layerClass: AnyClass { CATiledLayer.self }
-    private let page: PDFPage
-
-    init(page: PDFPage, frame: CGRect) {
-        self.page = page
-        super.init(frame: frame)
-        backgroundColor = .white
-        isOpaque = true
-        if let t = layer as? CATiledLayer {
-            t.levelsOfDetail = 4
-            t.levelsOfDetailBias = 3
-            t.tileSize = CGSize(width: 512, height: 512)
-        }
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.35
-        layer.shadowRadius = 4
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        ctx.setFillColor(UIColor.white.cgColor)
-        ctx.fill(rect)
-        let box = page.bounds(for: .cropBox)
-        let turned = page.rotation % 180 != 0
-        let pw = turned ? box.height : box.width, ph = turned ? box.width : box.height
-        guard pw > 0, ph > 0 else { return }
-        ctx.saveGState()
-        ctx.translateBy(x: 0, y: bounds.height)
-        ctx.scaleBy(x: bounds.width / pw, y: -bounds.height / ph)
-        page.draw(with: .cropBox, to: ctx)
-        ctx.restoreGState()
-    }
-}
-
-/// Templates are SVG pictures; until they are drawn natively (Phase 3) they show as a labelled frame.
-final class SVGTemplateView: UIView {
-    init(frame: CGRect, svg: String) {
-        super.init(frame: frame)
-        backgroundColor = UIColor(white: 1, alpha: 0.03)
-        layer.borderColor = UIColor(white: 1, alpha: 0.25).cgColor
-        layer.borderWidth = 1
-        layer.cornerRadius = 6
-        let l = UILabel(frame: bounds.insetBy(dx: 8, dy: 8))
-        l.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        l.text = "Template"
-        l.textColor = UIColor(white: 1, alpha: 0.45)
-        l.font = .systemFont(ofSize: 13, weight: .medium)
-        l.textAlignment = .center
-        addSubview(l)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
 }

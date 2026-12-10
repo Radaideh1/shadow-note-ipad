@@ -2,11 +2,39 @@ import Foundation
 import Observation
 import ShadowCore
 
-/// The state the ribbon and the page share: tool, toggles, zoom and the page's paper.
+/// One pen or highlighter in your set.
+struct PenDef: Codable, Equatable, Identifiable {
+    var id: String
+    var highlighter: Bool
+    /// `#rrggbb` or `auto` (the paper's ink colour)
+    var color: String
+    var width: Double
+
+    static let defaults: [PenDef] = [
+        PenDef(id: "p1", highlighter: false, color: "auto", width: 3.5),
+        PenDef(id: "p2", highlighter: false, color: "#e5534b", width: 3.5),
+        PenDef(id: "p3", highlighter: false, color: "#4f8ff7", width: 3.5),
+        PenDef(id: "p4", highlighter: false, color: "#3fbf7f", width: 5),
+        PenDef(id: "h1", highlighter: true, color: "#ffe14d", width: 18),
+        PenDef(id: "h2", highlighter: true, color: "#7dff9a", width: 18),
+    ]
+}
+
+enum PenTool: Equatable {
+    case ink(String), eraser, lasso, shape
+}
+
+/// The state the ribbon and the page share: tools, toggles, zoom and the page's paper.
 @Observable
 @MainActor
 final class Editor {
-    var tool: PenTool = .pen(0)
+    var tool: PenTool = .ink("p1")
+    private(set) var pens: [PenDef]
+    /// the pen shapes are drawn with, and the one to return to after the eraser
+    private(set) var lastInk = "p1"
+    private(set) var pointEraser = false
+    private(set) var scribble = true
+    private(set) var shape: InkShapes.Shape = .line
     var fingerDraws = false
     var ruler = false
     var reading = false
@@ -16,6 +44,103 @@ final class Editor {
     var paper: [String: JSON] = [:]
 
     @ObservationIgnored weak var host: PageCanvasHost?
+
+    init() {
+        let d = UserDefaults.standard
+        if let data = d.data(forKey: "pens"), let list = try? JSONDecoder().decode([PenDef].self, from: data), !list.isEmpty {
+            pens = list
+        } else {
+            pens = PenDef.defaults
+        }
+        pointEraser = d.bool(forKey: "eraser.point")
+        scribble = d.object(forKey: "eraser.scribble") as? Bool ?? true
+        shape = InkShapes.Shape(rawValue: d.string(forKey: "shape") ?? "") ?? .line
+        let last = d.string(forKey: "pen.last") ?? "p1"
+        lastInk = pens.contains { $0.id == last } ? last : pens[0].id
+        tool = .ink(lastInk)
+    }
+
+    // MARK: pens
+
+    func pen(_ id: String) -> PenDef? { pens.first { $0.id == id } }
+
+    /// The pen in use (also for shapes).
+    var currentPen: PenDef { pen(lastInk) ?? pens.first ?? PenDef.defaults[0] }
+
+    /// "Pen 2", "Highlighter 1"…
+    func name(of p: PenDef) -> String {
+        let same = pens.filter { $0.highlighter == p.highlighter }
+        let n = (same.firstIndex(of: p) ?? 0) + 1
+        return p.highlighter ? "Highlighter \(n)" : "Pen \(n)"
+    }
+
+    func select(_ t: PenTool) {
+        tool = t
+        if case .ink(let id) = t { lastInk = id; UserDefaults.standard.set(id, forKey: "pen.last") }
+    }
+
+    /// From the tool wheel: in Shape a pen only changes the shape's colour.
+    func pickFromWheel(_ t: PenTool) {
+        if tool == .shape, case .ink(let id) = t {
+            lastInk = id
+            UserDefaults.standard.set(id, forKey: "pen.last")
+            return
+        }
+        select(t)
+    }
+
+    @discardableResult
+    func addPen(highlighter: Bool) -> String {
+        let base = highlighter ? PenDef(id: "", highlighter: true, color: "#ffa94d", width: 18)
+                               : PenDef(id: "", highlighter: false, color: "#986ee2", width: 3.5)
+        var p = base
+        p.id = (highlighter ? "h" : "p") + newId()
+        pens.append(p)
+        savePens()
+        select(.ink(p.id))
+        return p.id
+    }
+
+    func update(_ p: PenDef) {
+        guard let i = pens.firstIndex(where: { $0.id == p.id }) else { return }
+        pens[i] = p
+        savePens()
+    }
+
+    func deletePen(_ id: String) {
+        guard pens.count > 1, let i = pens.firstIndex(where: { $0.id == id }) else { return }
+        pens.remove(at: i)
+        savePens()
+        if lastInk == id { lastInk = pens[min(i, pens.count - 1)].id }
+        if tool == .ink(id) { select(.ink(lastInk)) }
+    }
+
+    func movePen(_ id: String, by step: Int) {
+        guard let i = pens.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + step
+        guard j >= 0, j < pens.count else { return }
+        pens.swapAt(i, j)
+        savePens()
+    }
+
+    func resetPens() {
+        pens = PenDef.defaults
+        savePens()
+        select(.ink(pens[0].id))
+    }
+
+    private func savePens() {
+        if let data = try? JSONEncoder().encode(pens) { UserDefaults.standard.set(data, forKey: "pens") }
+    }
+
+    // MARK: eraser and shapes
+
+    func setPointEraser(_ on: Bool) { pointEraser = on; UserDefaults.standard.set(on, forKey: "eraser.point") }
+    func setScribble(_ on: Bool) { scribble = on; UserDefaults.standard.set(on, forKey: "eraser.scribble") }
+    func setShape(_ s: InkShapes.Shape) { shape = s; UserDefaults.standard.set(s.rawValue, forKey: "shape"); select(.shape) }
+    func eraseAll() { host?.eraseAll() }
+
+    // MARK: page
 
     func undo() { host?.undo() }
     func redo() { host?.redo() }

@@ -9,7 +9,9 @@ struct PageScreen: View {
 
     var body: some View {
         if let library = model.library {
-            PageCanvas(pageId: page.id, isPDF: page.isPDF, library: library, tool: editor.tool,
+            PageCanvas(pageId: page.id, isPDF: page.isPDF, library: library,
+                       setup: ToolSetup(tool: editor.tool, pen: editor.currentPen, pointEraser: editor.pointEraser,
+                                        scribble: editor.scribble, shape: editor.shape),
                        fingerDraws: editor.fingerDraws, ruler: editor.ruler, reading: editor.reading,
                        revision: model.revision, editor: editor, onSaved: { model.didSaveLocally() })
                 .ignoresSafeArea(edges: .bottom)

@@ -40,6 +40,59 @@ final class SmokeTests: XCTestCase {
         expectation(for: NSPredicate(format: "value == %@", "2 strokes"), evaluatedWith: canvas)
         waitForExpectations(timeout: 10)
 
+        // Shape: a line, then (tap Shape again) a rectangle of 4 lines
+        let shapeTool = app.buttons["Shape"]
+        shapeTool.tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)))
+        expectation(for: NSPredicate(format: "value == %@", "3 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        shapeTool.tap()
+        let rect = app.buttons["Rectangle"]
+        XCTAssertTrue(rect.waitForExistence(timeout: 5), "tapping Shape again shows the shapes")
+        rect.tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.7)))
+        expectation(for: NSPredicate(format: "value == %@", "7 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+
+        // Eraser options: erase everything, then Undo brings it back
+        let eraser = app.buttons["Eraser"]
+        eraser.tap()
+        eraser.tap()
+        let eraseAll = app.buttons["Erase everything on this page"]
+        XCTAssertTrue(eraseAll.waitForExistence(timeout: 5), "tapping the eraser again shows its options")
+        XCTAssertTrue(app.switches["Scribble to erase"].exists, "the scribble switch is there")
+        eraseAll.tap()
+        let confirm = app.buttons["Erase all ink"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        expectation(for: NSPredicate(format: "value == %@", "0 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        if app.popovers.firstMatch.exists { app.popovers.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: -0.5, dy: 0.5)).tap() }
+        let undo = app.buttons["Undo"].firstMatch
+        undo.tap()
+        expectation(for: NSPredicate(format: "value == %@", "7 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        undo.tap()
+        undo.tap()
+        expectation(for: NSPredicate(format: "value == %@", "2 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+
+        // the tool wheel: hold still on the page, pick a highlighter; no stray dot is left
+        app.buttons["Pen 1"].tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.0)
+        let wheelPick = app.buttons["wheel.Highlighter 1"]
+        XCTAssertTrue(wheelPick.waitForExistence(timeout: 5), "holding still opens the tool wheel")
+        XCTAssertTrue(app.buttons["wheel.Eraser"].exists && app.buttons["wheel.Lasso"].exists)
+        wheelPick.tap()
+        expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: app.buttons["Highlighter 1"])
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(wheelPick.exists, "the wheel closes after picking")
+        sleep(1)
+        XCTAssertEqual(canvas.value as? String, "2 strokes", "opening the wheel leaves no dot")
+        app.buttons["Pen 1"].tap()
+
         // the View tab changes the paper and the ink stays
         app.buttons["View"].tap()
         let guides = app.buttons["A4 guides"]

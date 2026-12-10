@@ -10,6 +10,9 @@ struct Ribbon: View {
     let addPage: () -> Void
     let addSection: () -> Void
     @State private var picture: PhotosPickerItem?
+    @State private var eraserOptions = false
+    @State private var shapeOptions = false
+    @State private var editingPen: String?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -57,20 +60,28 @@ struct Ribbon: View {
     @ViewBuilder private var draw: some View {
         tool(.lasso, "Lasso") { Image(systemName: "lasso") }
         tool(.eraser, "Eraser") { Image(systemName: "eraser") }
+            .popover(isPresented: $eraserOptions) { EraserOptions().environment(editor) }
         Sep()
-        ForEach(penSpecs.indices, id: \.self) { i in
-            tool(.pen(i), "Pen \(i + 1)") {
-                Image(systemName: "pencil.tip").font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(swatch(penSpecs[i].color))
+        ForEach(editor.pens) { pen in
+            tool(.ink(pen.id), editor.name(of: pen)) {
+                Image(systemName: pen.highlighter ? "highlighter" : "pencil.tip")
+                    .font(.system(size: pen.highlighter ? 20 : 22, weight: .semibold))
+                    .foregroundStyle(swatch(pen.color))
+            }
+            .popover(isPresented: Binding(get: { editingPen == pen.id }, set: { if !$0 { editingPen = nil } })) {
+                PenEditor(penId: pen.id).environment(editor)
             }
         }
-        ForEach(highlighterSpecs.indices, id: \.self) { i in
-            tool(.highlighter(i), "Highlighter \(i + 1)") {
-                Image(systemName: "highlighter").font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(swatch(highlighterSpecs[i].color))
-            }
-        }
+        Menu {
+            Button { editingPen = editor.addPen(highlighter: false) } label: { Label("Add pen", systemImage: "pencil.tip") }
+            Button { editingPen = editor.addPen(highlighter: true) } label: { Label("Add highlighter", systemImage: "highlighter") }
+            Divider()
+            Button(role: .destructive) { editor.resetPens() } label: { Label("Back to the 6 starting pens", systemImage: "arrow.counterclockwise") }
+        } label: { RibbonFace(symbol: "plus", label: "Add pen", on: false) }
+        .accessibilityLabel("Add pen")
         Sep()
+        tool(.shape, "Shape") { Image(systemName: shapeSymbol(editor.shape)).font(.system(size: 19, weight: .medium)) }
+            .popover(isPresented: $shapeOptions) { ShapeOptions().environment(editor) }
         RibbonToggle("Ruler", symbol: "ruler", isOn: Binding(get: { editor.ruler }, set: { editor.ruler = $0 }))
         RibbonToggle("Finger draws", symbol: "hand.draw", isOn: Binding(get: { editor.fingerDraws }, set: { editor.fingerDraws = $0 }))
         Sep()
@@ -128,7 +139,19 @@ struct Ribbon: View {
 
     private func tool<Icon: View>(_ t: PenTool, _ label: String, @ViewBuilder icon: () -> Icon) -> some View {
         let on = editor.tool == t
-        return Button { editor.tool = t } label: {
+        return Button {
+            // tapping the tool you already hold opens its options
+            if on {
+                switch t {
+                case .eraser: eraserOptions = true
+                case .shape: shapeOptions = true
+                case .ink(let id): editingPen = id
+                case .lasso: break
+                }
+            } else {
+                editor.select(t)
+            }
+        } label: {
             icon()
                 .frame(width: 44, height: 44)
                 .background(RoundedRectangle(cornerRadius: 9).fill(on ? Theme.selb : .clear))
@@ -138,6 +161,15 @@ struct Ribbon: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func shapeSymbol(_ s: InkShapes.Shape) -> String {
+        switch s {
+        case .line: return "line.diagonal"
+        case .arrow: return "arrow.up.right"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        }
     }
 
     private func swatch(_ hex: String) -> Color { hex == "auto" ? Color(white: 0.95) : (Color(hex: hex) ?? .white) }
