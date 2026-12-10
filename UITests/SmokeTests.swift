@@ -11,7 +11,7 @@ final class SmokeTests: XCTestCase {
         app.launch()
 
         // the Bags pane shows the sample book, and the book pane its page
-        XCTAssertTrue(app.staticTexts["Test book"].waitForExistence(timeout: 20), "the Bags pane should list the book")
+        XCTAssertTrue(app.staticTexts["Test book"].firstMatch.waitForExistence(timeout: 20), "the Bags pane should list the book")
         let page = app.staticTexts["Test page"]
         XCTAssertTrue(page.waitForExistence(timeout: 10), "the book pane should list the page")
         page.tap()
@@ -26,6 +26,9 @@ final class SmokeTests: XCTestCase {
         let finger = app.buttons["Finger draws"]
         XCTAssertTrue(finger.waitForExistence(timeout: 5), "the Draw tab should be open")
         finger.tap()
+        expectation(for: NSPredicate(format: "label == %@", "Page, finger drawing"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 5)
+        print("CANVAS FRAME: \(canvas.frame) WINDOW: \(app.windows.firstMatch.frame)")
         let a = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.55))
         let b = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.62))
         a.press(forDuration: 0.1, thenDragTo: b)

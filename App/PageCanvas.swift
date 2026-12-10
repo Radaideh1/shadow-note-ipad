@@ -242,6 +242,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func setFingerDraws(_ on: Bool) {
         let policy: PKCanvasViewDrawingPolicy = on ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
+        accessibilityLabel = on ? "Page, finger drawing" : "Page"
     }
 
     private func color(_ name: String) -> UIColor {
