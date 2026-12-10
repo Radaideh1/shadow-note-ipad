@@ -96,10 +96,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var wheelGuardUntil = Date.distantPast
     private var wheel: ToolWheel?
 
-    private lazy var wheelPress: UILongPressGestureRecognizer = {
-        let g = UILongPressGestureRecognizer(target: self, action: #selector(wheelPressed(_:)))
-        g.minimumPressDuration = 0.45
-        g.allowableMovement = 5
+    private lazy var wheelPress: HoldStillRecognizer = {
+        let g = HoldStillRecognizer(target: self, action: #selector(wheelPressed(_:)))
         g.delegate = self
         return g
     }()
@@ -353,11 +351,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         return true
     }
 
-    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        if isRulerGesture(g) { return ruler.contains(g.location(in: self), in: self) }
-        return super.gestureRecognizerShouldBegin(g)
-    }
-
     /// Fingers on the ruler move it instead of scrolling the page.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         !ruler.isHidden && isRulerGesture(g) && (other === canvas.panGestureRecognizer || other === canvas.pinchGestureRecognizer)
@@ -545,7 +538,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     // MARK: tool wheel
 
-    @objc private func wheelPressed(_ g: UILongPressGestureRecognizer) {
+    @objc private func wheelPressed(_ g: HoldStillRecognizer) {
         let p = g.location(in: self)
         switch g.state {
         case .began:

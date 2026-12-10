@@ -1,4 +1,66 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+// MARK: - hold still
+
+/// Notices the pen (or finger) resting still for a moment. Until then it only watches, so ink starts at once;
+/// when it fires it takes the touch over, which cancels the stroke that had begun.
+final class HoldStillRecognizer: UIGestureRecognizer {
+    var duration: TimeInterval = 0.45
+    var allowedMovement: CGFloat = 5
+    private var start: CGPoint = .zero
+    private var timer: Timer?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .possible, let t = touches.first, (event.allTouches?.count ?? 1) == 1 else {
+            if state == .possible { state = .failed }
+            return
+        }
+        start = t.location(in: view?.window)
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            guard let self, self.state == .possible else { return }
+            self.state = .began
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let t = touches.first else { return }
+        if state == .possible {
+            let p = t.location(in: view?.window)
+            if hypot(p.x - start.x, p.y - start.y) > allowedMovement { stop(); state = .failed }
+        } else if state == .began || state == .changed {
+            state = .changed
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        stop()
+        state = (state == .began || state == .changed) ? .ended : .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        stop()
+        state = (state == .began || state == .changed) ? .cancelled : .failed
+    }
+
+    override func reset() {
+        stop()
+        super.reset()
+    }
+
+    private func stop() { timer?.invalidate(); timer = nil }
+
+    // never makes other gestures wait for it
+    override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+}
 
 // MARK: - ruler
 
