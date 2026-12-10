@@ -311,7 +311,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.pdf.update(visible: visibleRect, zoom: canvas.zoomScale, scale: window?.screen.scale ?? traitCollection.displayScale, settled: settled)
     }
 
+    private static let uiTest = ProcessInfo.processInfo.arguments.contains("-uitest")
+
     private func pdfShown(reset: Bool) {
+        if reset && Self.uiTest { HangWatch.reset() }
         let refs = paper.pdf.refs
         if editor?.pdfPages != refs { editor?.pdfPages = refs }
         if refs.isEmpty, editor?.showPages == true { editor?.showPages = false }
@@ -336,6 +339,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             if !jumpTimed { jumpTimed = true; editor.pdfReadyMs = Int((CACurrentMediaTime() - jumpStart) * 1000) }
             status = "\(n): \(pages[i].source.isEmpty ? "ready" : pages[i].source)"
         }
+        if Self.uiTest { status += " · stall \(HangWatch.maxMs)" }
         if editor.pdfStatus != status { editor.pdfStatus = status }
     }
 

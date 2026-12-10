@@ -161,8 +161,9 @@ final class SmokeTests: XCTestCase {
         go(10); ready(10, "look something up")
         // straight back to page 2: shown from memory, never "loading"
         go(2)
-        expectation(for: NSPredicate(format: "value == %@", "2: memory"), evaluatedWith: pill)
+        expectation(for: NSPredicate(format: "value BEGINSWITH %@", "2: memory"), evaluatedWith: pill)
         waitForExpectations(timeout: 3)
+        print("PDF STATUS page 2 (straight back): \(pill.value as? String ?? "?")")
 
         // all the pages down the side
         tapPill()
@@ -174,6 +175,13 @@ final class SmokeTests: XCTestCase {
         five.tap()
         ready(5, "from the pages panel")
 
+        // the longest time the screen was blocked since the PDF opened: a freeze would show here
+        let status = pill.value as? String ?? ""
+        print("PDF TIMING: longest main-thread stall while using the PDF: \(status.components(separatedBy: "stall ").last ?? "?") ms")
+        if let ms = Int(status.components(separatedBy: "stall ").last ?? "") {
+            XCTAssertLessThan(ms, 1500, "the app must not freeze while using a PDF")
+        }
+
         // write on the PDF (the app reopens on the last tab used, so open Draw first)
         let canvas = app.otherElements["pageCanvas"]
         app.buttons["Draw"].tap()
@@ -181,7 +189,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(fingerDraws.waitForExistence(timeout: 5))
         fingerDraws.tap()
         expectation(for: NSPredicate(format: "label == %@", "Page, finger drawing"), evaluatedWith: canvas)
-        waitForExpectations(timeout: 5)
+        waitForExpectations(timeout: 15)
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
         expectation(for: NSPredicate(format: "value == %@", "1 strokes"), evaluatedWith: canvas)

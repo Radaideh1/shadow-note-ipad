@@ -33,7 +33,7 @@ final class LibraryModel {
                               : try FileStore.defaultRoot()
             let lib = Library(store: try FileStore(root: root))
             PDFCache.configure(store: lib.store, uiTest: uiTest)
-            if uiTest { Self.seed(lib) }
+            if uiTest { Self.seed(lib); HangWatch.start() }
             library = lib
             let engine = SyncEngine(library: lib)
             engine.onLibraryChange = { [weak self] in self?.revision += 1 }
