@@ -1,0 +1,190 @@
+import Foundation
+
+/// Whatever carries messages to the server (a WebSocket in the app, a fake in tests).
+public protocol SyncTransport: AnyObject {
+    func send(_ text: String)
+}
+
+/// Speaks the Shadow Note sync protocol (see docs/FORMAT.md). It does not open connections itself:
+/// the app tells it when a connection opens or closes and hands it every message that arrives.
+public final class SyncEngine {
+    public enum Status: Equatable, Sendable {
+        case off, offline, connecting, syncing, ok
+        case error(String)
+    }
+
+    public let library: Library
+    public weak var transport: SyncTransport?
+    public private(set) var status: Status = .off {
+        didSet { if status != oldValue { onStatus?(status) } }
+    }
+    public var onStatus: ((Status) -> Void)?
+    /// Called when something arrived from the server and was saved.
+    public var onLibraryChange: (() -> Void)?
+
+    /// A push is on its way and not acknowledged yet.
+    public private(set) var busy = false
+    public private(set) var busySince: Date?
+    /// Files asked for in this connection.
+    public private(set) var requestedFiles: Set<String> = []
+    public var maxDocsPerPush = 20
+
+    private var sent: [String: Double] = [:]
+    /// what arrived from the server in this connection (no need to send it back)
+    private var received: Set<String> = []
+
+    public init(library: Library) { self.library = library }
+
+    // MARK: connection
+
+    /// The connection is open: introduce ourselves.
+    public func opened(code: String) {
+        busy = false; busySince = nil; sent.removeAll(); requestedFiles.removeAll(); received.removeAll()
+        status = .connecting
+        send(.object(["t": "hello",
+                      "code": .string(code.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      "dev": .string(library.device),
+                      "since": .number(library.state.syncRev)]))
+    }
+
+    /// The connection is gone (we will try again later), or sync was switched off.
+    public func closed(switchedOff: Bool = false) {
+        busy = false; busySince = nil
+        if switchedOff { status = .off; return }
+        if case .error = status { return }
+        status = .offline
+    }
+
+    /// Something went wrong before the server could answer (a bad address, for example).
+    public func failed(_ message: String) { busy = false; status = .error(message) }
+
+    /// A push got no answer for a long time: send again.
+    public func unstick() {
+        guard busy else { return }
+        busy = false; busySince = nil
+        push()
+    }
+
+    // MARK: messages from the server
+
+    public func receive(_ text: String) {
+        guard let m = try? JSON.parse(Data(text.utf8)), let t = m["t"]?.string else { return }
+        switch t {
+        case "error":
+            busy = false
+            status = .error(m["msg"]?.string ?? "The server refused the connection")
+        case "batch", "changes":
+            apply(m)
+            if let r = m["rev"]?.double { library.setSyncRev(r) }
+        case "welcome":
+            if let r = m["rev"]?.double { library.setSyncRev(r) }
+            if !library.state.syncedOnce { library.queueEverything(except: received); library.markSyncedOnce() }
+            status = .ok
+            push()
+        case "ack":
+            busy = false; busySince = nil
+            acknowledge(m["done"])
+            if let newer = m["newer"] { apply(newer) }
+            if let r = m["rev"]?.double { library.setSyncRev(r) }
+            if library.hasPending { push() } else if status == .syncing { status = .ok }
+        case "file":
+            saveFile(m)
+        default:
+            break
+        }
+    }
+
+    // MARK: sending our changes
+
+    /// Send the next group of pending changes, if the connection is ready and nothing is on its way.
+    public func push() {
+        guard !busy, transport != nil else { return }
+        switch status {
+        case .ok, .syncing: break
+        default: return
+        }
+        var items: [JSON] = [], docs: [JSON] = [], files: [JSON] = []
+
+        for id in library.pendingItems.sorted().prefix(300) {
+            if let it = library.items[id] {
+                items.append(it.json); sent["items:" + id] = it.updatedAt
+            } else {
+                library.clearPending(.items, id)
+            }
+        }
+        var weight = 0
+        for id in library.pendingDocs.sorted() {
+            guard let d = library.store.loadDoc(id: id) else { library.clearPending(.docs, id); continue }
+            docs.append(d.json); sent["docs:" + id] = d.updatedAt
+            weight += d.strokes.count + d.blocks.count
+            if docs.count >= maxDocsPerPush || weight > 4000 { break }
+        }
+        for id in library.pendingFiles.sorted().prefix(2) {
+            guard let meta = library.store.fileMeta(id: id), let url = library.store.fileURL(id: id),
+                  let bytes = try? Data(contentsOf: url) else { library.clearPending(.files, id); continue }
+            files.append(.object(["id": .string(id), "name": .string(meta.name), "type": .string(meta.type),
+                                  "data": .string(bytes.base64EncodedString())]))
+        }
+        if items.isEmpty && docs.isEmpty && files.isEmpty {
+            if status == .syncing { status = .ok }
+            return
+        }
+        busy = true; busySince = Date()
+        status = .syncing
+        send(.object(["t": "push", "items": .array(items), "docs": .array(docs), "files": .array(files)]))
+    }
+
+    // MARK: private
+
+    private func send(_ m: JSON) {
+        guard let d = try? m.data(), let s = String(data: d, encoding: .utf8) else { return }
+        transport?.send(s)
+    }
+
+    private func acknowledge(_ done: JSON?) {
+        guard let done else { return }
+        for id in done["items"]?.array?.compactMap(\.string) ?? [] {
+            let sentAt = sent.removeValue(forKey: "items:" + id)
+            let now = library.items[id]?.updatedAt
+            // cleared only if it did not change again while it was on its way
+            if sentAt == nil || now == nil || now == sentAt { library.clearPending(.items, id) }
+        }
+        for id in done["docs"]?.array?.compactMap(\.string) ?? [] {
+            let sentAt = sent.removeValue(forKey: "docs:" + id)
+            let now = library.store.loadDoc(id: id)?.updatedAt
+            if sentAt == nil || now == nil || now == sentAt { library.clearPending(.docs, id) }
+        }
+        for id in done["files"]?.array?.compactMap(\.string) ?? [] {
+            library.clearPending(.files, id)
+        }
+    }
+
+    /// Save what the server sent, newest copy wins; our own unsent changes are never overwritten.
+    private func apply(_ m: JSON) {
+        var changed = false
+        for raw in m["items"]?.array ?? [] {
+            guard let it = Item.from(raw), !library.isPending(.items, it.id) else { continue }
+            received.insert("items:" + it.id)
+            if (try? library.merge(it)) == true { changed = true }
+        }
+        for raw in m["docs"]?.array ?? [] {
+            guard let d = Doc.from(raw), !library.isPending(.docs, d.id) else { continue }
+            received.insert("docs:" + d.id)
+            if (try? library.merge(d)) == true { changed = true }
+        }
+        for f in m["files"]?.array ?? [] {
+            guard let id = f["id"]?.string, isSafeId(id), !library.store.hasFile(id: id), !requestedFiles.contains(id) else { continue }
+            requestedFiles.insert(id)
+            send(.object(["t": "getfile", "id": .string(id)]))
+        }
+        if changed { onLibraryChange?() }
+    }
+
+    private func saveFile(_ m: JSON) {
+        guard let id = m["id"]?.string, isSafeId(id), let b64 = m["data"]?.string,
+              let bytes = Data(base64Encoded: b64) else { return }
+        let meta = FileMeta(id: id, name: m["name"]?.string ?? "file.pdf", type: m["type"]?.string ?? "application/pdf", size: bytes.count)
+        received.insert("files:" + id)
+        if (try? library.storeIncomingFile(meta, bytes: bytes)) != nil { onLibraryChange?() }
+    }
+}

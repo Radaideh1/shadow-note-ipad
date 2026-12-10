@@ -1,0 +1,289 @@
+import XCTest
+@testable import ShadowCore
+
+// MARK: - a copy of the PC server (server/shadow-sync.js), in memory
+
+final class FakeServer {
+    var code = "111111-222222"
+    var rev = 0.0
+    var recs: [String: [String: (rev: Double, rec: JSON)]] = ["items": [:], "docs": [:]]
+    var files: [String: (rev: Double, name: String, type: String, data: String)] = [:]
+    var links: [FakeLink] = []
+
+    func newer(_ a: JSON, than b: JSON?) -> Bool {
+        guard let b else { return true }
+        return isNewer(updatedAt: a["updatedAt"]?.double ?? 0, dev: a["dev"]?.string ?? "",
+                       than: b["updatedAt"]?.double ?? 0, dev: b["dev"]?.string ?? "")
+    }
+
+    @discardableResult
+    func put(_ kind: String, _ rec: JSON) -> Bool {
+        guard let id = rec["id"]?.string, isSafeId(id) else { return false }
+        if !newer(rec, than: recs[kind]?[id]?.rec) { return false }
+        rev += 1
+        recs[kind]![id] = (rev, rec)
+        return true
+    }
+
+    func putFile(id: String, name: String, data: String) {
+        guard files[id] == nil else { return }
+        rev += 1
+        files[id] = (rev, name, "application/pdf", data)
+    }
+
+    private func text(_ j: JSON) -> String { String(data: try! j.data(), encoding: .utf8)! }
+
+    func handle(_ raw: String, from link: FakeLink) {
+        guard let m = try? JSON.parse(Data(raw.utf8)) else { return }
+        if !link.authed {
+            if m["t"]?.string == "hello", m["code"]?.string == code {
+                link.authed = true
+                let since = m["since"]?.double ?? 0
+                var items: [JSON] = [], docs: [JSON] = [], fl: [JSON] = []
+                for (_, v) in recs["items"]! where v.rev > since { items.append(v.rec) }
+                for (_, v) in recs["docs"]! where v.rev > since { docs.append(v.rec) }
+                for (id, f) in files where f.rev > since { fl.append(.object(["id": .string(id), "name": .string(f.name), "type": .string(f.type), "size": 1])) }
+                if !items.isEmpty || !docs.isEmpty || !fl.isEmpty {
+                    link.deliver(text(.object(["t": "batch", "items": .array(items), "docs": .array(docs), "files": .array(fl)])))
+                }
+                link.deliver(text(.object(["t": "welcome", "rev": .number(rev)])))
+            } else {
+                link.deliver(text(.object(["t": "error", "msg": "Wrong pairing code"])))
+            }
+            return
+        }
+        switch m["t"]?.string {
+        case "push":
+            var acc: [String: [JSON]] = ["items": [], "docs": []]
+            var done: [String: [JSON]] = ["items": [], "docs": [], "files": []]
+            var newerOnServer: [String: [JSON]] = ["items": [], "docs": []]
+            var newFiles: [JSON] = []
+            for kind in ["items", "docs"] {
+                for rec in m[kind]?.array ?? [] {
+                    guard let id = rec["id"]?.string else { continue }
+                    done[kind]!.append(.string(id))
+                    if put(kind, rec) { acc[kind]!.append(rec) } else if let cur = recs[kind]![id] { newerOnServer[kind]!.append(cur.rec) }
+                }
+            }
+            for f in m["files"]?.array ?? [] {
+                guard let id = f["id"]?.string else { continue }
+                done["files"]!.append(.string(id))
+                if files[id] == nil {
+                    putFile(id: id, name: f["name"]?.string ?? "f", data: f["data"]?.string ?? "")
+                    newFiles.append(.object(["id": .string(id), "name": .string(files[id]!.name), "type": "application/pdf", "size": 1]))
+                }
+            }
+            link.deliver(text(.object(["t": "ack", "rev": .number(rev),
+                                       "done": .object(done.mapValues(JSON.array)),
+                                       "newer": .object(newerOnServer.mapValues(JSON.array))])))
+            if !acc["items"]!.isEmpty || !acc["docs"]!.isEmpty || !newFiles.isEmpty {
+                let out = text(.object(["t": "changes", "items": .array(acc["items"]!), "docs": .array(acc["docs"]!),
+                                        "files": .array(newFiles), "rev": .number(rev)]))
+                for l in links where l !== link && l.authed { l.deliver(out) }
+            }
+        case "getfile":
+            if let id = m["id"]?.string, let f = files[id] {
+                link.deliver(text(.object(["t": "file", "id": .string(id), "name": .string(f.name), "type": .string(f.type),
+                                           "size": 1, "data": .string(f.data)])))
+            }
+        default:
+            break
+        }
+    }
+}
+
+final class FakeLink: SyncTransport {
+    let server: FakeServer
+    let engine: SyncEngine
+    var authed = false
+    var toServer: [String] = []
+    var toDevice: [String] = []
+    var sentCount = 0
+
+    init(server: FakeServer, engine: SyncEngine) { self.server = server; self.engine = engine }
+
+    func send(_ text: String) { toServer.append(text); sentCount += 1 }
+    func deliver(_ text: String) { toDevice.append(text) }
+
+    func connect(code: String? = nil) {
+        authed = false
+        server.links.append(self)
+        engine.transport = self
+        engine.opened(code: code ?? server.code)
+    }
+
+    func disconnect() {
+        server.links.removeAll { $0 === self }
+        engine.transport = nil
+        engine.closed()
+        toServer.removeAll(); toDevice.removeAll()
+    }
+}
+
+/// Deliver every waiting message, both ways, until everything is quiet.
+func pump(_ links: [FakeLink]) {
+    for _ in 0..<1000 {
+        var moved = false
+        for l in links where l.server.links.contains(where: { $0 === l }) {
+            while !l.toServer.isEmpty { l.server.handle(l.toServer.removeFirst(), from: l); moved = true }
+            while !l.toDevice.isEmpty { l.engine.receive(l.toDevice.removeFirst()); moved = true }
+        }
+        if !moved { return }
+    }
+    XCTFail("messages never stopped")
+}
+
+// MARK: - tests
+
+final class SyncTests: XCTestCase {
+    var dirs: [URL] = []
+
+    override func tearDownWithError() throws {
+        for d in dirs { try? FileManager.default.removeItem(at: d) }
+    }
+
+    func newDir() -> URL {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent("sn-sync-" + UUID().uuidString)
+        dirs.append(u)
+        return u
+    }
+
+    func device(_ dir: URL, _ server: FakeServer) throws -> (Library, SyncEngine, FakeLink) {
+        let lib = Library(store: try FileStore(root: dir))
+        let eng = SyncEngine(library: lib)
+        return (lib, eng, FakeLink(server: server, engine: eng))
+    }
+
+    func json(_ s: String) -> JSON { try! JSON.parse(Data(s.utf8)) }
+
+    /// The web app's library, already on the PC server.
+    func seed(_ s: FakeServer) {
+        s.put("items", json(#"{"id":"bag1","type":"bag","parentId":null,"order":1,"title":"University","updatedAt":100,"dev":"web-1","createdAt":100,"deleted":false,"collapsed":false,"color":"#e5534b"}"#))
+        s.put("items", json(#"{"id":"book1","type":"book","parentId":"bag1","order":1,"title":"Digital Logic","updatedAt":100,"dev":"web-1"}"#))
+        s.put("items", json(#"{"id":"sec1","type":"section","parentId":"book1","order":1,"title":"Week 1","updatedAt":100,"dev":"web-1"}"#))
+        s.put("items", json(#"{"id":"pg1","type":"page","parentId":"sec1","order":1,"title":"K-maps خرائط","updatedAt":100,"dev":"web-1"}"#))
+        s.put("items", json(#"{"id":"pg2","type":"page","parentId":"sec1","order":2,"title":"Lecture PDF","kind":"pdf","updatedAt":100,"dev":"web-1"}"#))
+        s.put("docs", json(#"{"id":"pg1","updatedAt":100,"dev":"web-1","paper":{"rule":"grid-small"},"blocks":[],"images":[],"pdfs":[],"strokes":[{"id":"s1","t":"pen","c":"auto","w":2,"p":[1,2,0.5,3,4,0.5]}]}"#))
+        s.put("docs", json(#"{"id":"pg2","updatedAt":100,"dev":"web-1","paper":{},"blocks":[],"images":[],"pdfs":[{"id":"p1","file":"file1","name":"L.pdf","x":0,"y":0,"w":794,"pages":[[595,842]]}],"strokes":[]}"#))
+        s.putFile(id: "file1", name: "L.pdf", data: Data("%PDF-1.4 hello".utf8).base64EncodedString())
+    }
+
+    func testFirstSyncBringsEverythingFromTheServer() throws {
+        let server = FakeServer(); seed(server)
+        let (lib, eng, link) = try device(newDir(), server)
+        link.connect(); pump([link])
+        XCTAssertEqual(eng.status, .ok)
+        XCTAssertEqual(lib.items.count, 5)
+        XCTAssertEqual(lib.children(of: "sec1").map(\.title), ["K-maps خرائط", "Lecture PDF"])
+        XCTAssertEqual(lib.store.loadDoc(id: "pg1")?.strokes.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(lib.store.fileURL(id: "file1"))), Data("%PDF-1.4 hello".utf8))
+        XCTAssertEqual(lib.state.syncRev, server.rev)
+        XCTAssertFalse(lib.hasPending, "what came from the server is not sent back")
+        XCTAssertEqual(server.recs["items"]!.count, 5)
+    }
+
+    func testChangesReachTheOtherDevice() throws {
+        let server = FakeServer(); seed(server)
+        let (a, ea, la) = try device(newDir(), server)
+        let (b, _, lb) = try device(newDir(), server)
+        la.connect(); lb.connect(); pump([la, lb])
+
+        let page = try a.add(.page, under: "sec1", title: "Flip-flops")
+        var bag = try XCTUnwrap(a.items["bag1"]); bag.title = "Yarmouk"; try a.update(bag)
+        ea.push(); pump([la, lb])
+
+        XCTAssertEqual(b.items[page.id]?.title, "Flip-flops")
+        XCTAssertNotNil(b.store.loadDoc(id: page.id), "the new page's content travels too")
+        XCTAssertEqual(b.items["bag1"]?.title, "Yarmouk")
+        XCTAssertFalse(a.hasPending)
+        XCTAssertEqual(ea.status, .ok)
+    }
+
+    func testOfflineChangesWaitAndSurviveARestart() throws {
+        let server = FakeServer(); seed(server)
+        let dir = newDir()
+        do {
+            let (a, _, la) = try device(dir, server)
+            la.connect(); pump([la]); la.disconnect()
+            try a.add(.page, under: "sec1", title: "Written offline")
+            XCTAssertTrue(a.hasPending)
+        }
+        // the app is closed and opened again, then the PC comes back online
+        let (a2, ea2, la2) = try device(dir, server)
+        XCTAssertTrue(a2.hasPending, "unsent changes are remembered")
+        la2.connect(); pump([la2])
+        XCTAssertTrue(server.recs["items"]!.values.contains { $0.rec["title"]?.string == "Written offline" })
+        XCTAssertFalse(a2.hasPending)
+        XCTAssertEqual(ea2.status, .ok)
+    }
+
+    func testNewestCopyWinsAndUnsentEditsAreKept() throws {
+        let server = FakeServer(); seed(server)
+        let (a, _, la) = try device(newDir(), server)
+        la.connect(); pump([la]); la.disconnect()
+
+        // the PC renamed the book later than this iPad did
+        var mine = try XCTUnwrap(a.items["book1"]); mine.title = "iPad name"; try a.update(mine)
+        var theirs = server.recs["items"]!["book1"]!.rec.object!
+        theirs["title"] = "PC name"; theirs["updatedAt"] = .number(nowMillis() + 60_000); theirs["dev"] = "web-1"
+        server.put("items", .object(theirs))
+
+        la.connect(); pump([la])
+        XCTAssertEqual(a.items["book1"]?.title, "PC name", "the newer copy wins on both sides")
+        XCTAssertEqual(server.recs["items"]!["book1"]!.rec["title"]?.string, "PC name")
+        XCTAssertFalse(a.hasPending)
+    }
+
+    func testAWrongCodeIsReported() throws {
+        let server = FakeServer(); seed(server)
+        let (lib, eng, link) = try device(newDir(), server)
+        link.connect(code: "000000-000000"); pump([link])
+        XCTAssertEqual(eng.status, .error("Wrong pairing code"))
+        XCTAssertTrue(lib.items.isEmpty)
+    }
+
+    func testFilesTravelBothWays() throws {
+        let server = FakeServer()
+        let (a, ea, la) = try device(newDir(), server)
+        let (b, _, lb) = try device(newDir(), server)
+        la.connect(); lb.connect(); pump([la, lb])
+        try a.addFile(FileMeta(id: "newpdf", name: "Notes.pdf", type: "application/pdf", size: 3), bytes: Data([7, 8, 9]))
+        ea.push(); pump([la, lb])
+        XCTAssertNotNil(server.files["newpdf"])
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(b.store.fileURL(id: "newpdf"))), Data([7, 8, 9]))
+    }
+
+    func testOnlyNewThingsAreSentAfterReconnecting() throws {
+        let server = FakeServer(); seed(server)
+        let (a, _, la) = try device(newDir(), server)
+        la.connect(); pump([la]); la.disconnect()
+        let revBefore = a.state.syncRev
+        // nothing changed anywhere: reconnecting sends only the hello
+        la.sentCount = 0
+        la.connect(); pump([la])
+        XCTAssertEqual(la.sentCount, 1)
+        XCTAssertEqual(a.state.syncRev, revBefore)
+    }
+
+    func testMoveAndShiftKeepOrder() throws {
+        let lib = Library(store: try FileStore(root: newDir()))
+        let bag = try lib.add(.bag, under: nil, title: "Bag")
+        let b1 = try lib.add(.book, under: bag.id, title: "One")
+        let b2 = try lib.add(.book, under: bag.id, title: "Two")
+        let b3 = try lib.add(.book, under: bag.id, title: "Three")
+        try lib.shift(b3.id, by: -1)
+        XCTAssertEqual(lib.children(of: bag.id).map(\.title), ["One", "Three", "Two"])
+        try lib.move(b2.id, under: bag.id, at: 0)
+        XCTAssertEqual(lib.children(of: bag.id).map(\.title), ["Two", "One", "Three"])
+        let other = try lib.add(.bag, under: nil, title: "Other")
+        try lib.move(b1.id, under: other.id)
+        XCTAssertEqual(lib.children(of: other.id).map(\.title), ["One"])
+        try lib.move(bag.id, under: b3.id) // would put a bag inside its own book: ignored
+        XCTAssertNil(lib.items[bag.id]?.parentId)
+        var gone = try XCTUnwrap(lib.items[b3.id]); gone.deleted = true; try lib.update(gone)
+        XCTAssertEqual(lib.deletedItems().map(\.title), ["Three"])
+        try lib.restore(b3.id)
+        XCTAssertTrue(lib.deletedItems().isEmpty)
+        XCTAssertEqual(lib.path(of: b1.id), ["Other", "One"])
+    }
+}

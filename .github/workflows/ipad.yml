@@ -10,8 +10,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/checkout@v4
+        with:
+          repository: Radaideh1/Satchel-Notes
+          path: webapp
+
+      - name: Start the PC sync server (the real one)
+        run: |
+          cd webapp/server && npm install --omit=dev --silent
+          mkdir -p "$RUNNER_TEMP/sn-data"
+          SHADOW_DATA="$RUNNER_TEMP/sn-data" PORT=8799 nohup node shadow-sync.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 20); do [ -f "$RUNNER_TEMP/sn-data/config.json" ] && break; sleep 0.5; done
+          echo "SN_SERVER=ws://127.0.0.1:8799" >> "$GITHUB_ENV"
+          echo "SN_CODE=$(node -e "console.log(require(process.argv[1]).code)" "$RUNNER_TEMP/sn-data/config.json")" >> "$GITHUB_ENV"
+
       - name: Test ShadowCore
         run: swift test --package-path Packages/ShadowCore
+
+      - name: Server log
+        if: always()
+        run: cat "$RUNNER_TEMP/server.log" || true
 
       - name: Make the Xcode project
         run: |

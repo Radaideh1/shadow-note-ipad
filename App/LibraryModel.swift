@@ -2,7 +2,8 @@ import Foundation
 import Observation
 import ShadowCore
 
-/// The app's view of the library. Views read from here; every change is saved to files straight away.
+/// The app's view of the library. Views read from here; every change is saved to files straight away
+/// and sent to your server when it can be reached.
 @Observable
 @MainActor
 final class LibraryModel {
@@ -10,14 +11,93 @@ final class LibraryModel {
     var problem: String?
     /// Bumped after every change so the lists redraw.
     private(set) var revision = 0
+    private(set) var syncStatus: SyncEngine.Status = .off
+
+    var serverAddress: String
+    var pairingCode: String
+    private(set) var syncOn: Bool
+
+    @ObservationIgnored private var client: SyncClient?
 
     init() {
+        let d = UserDefaults.standard
+        serverAddress = d.string(forKey: "syncAddress") ?? ""
+        pairingCode = d.string(forKey: "syncCode") ?? ""
+        syncOn = d.bool(forKey: "syncOn")
         do {
-            library = Library(store: try FileStore(root: try FileStore.defaultRoot()))
+            let lib = Library(store: try FileStore(root: try FileStore.defaultRoot()))
+            library = lib
+            let engine = SyncEngine(library: lib)
+            engine.onLibraryChange = { [weak self] in self?.revision += 1 }
+            engine.onStatus = { [weak self] s in
+                self?.syncStatus = s
+                self?.revision += 1
+            }
+            client = SyncClient(engine: engine)
+            if syncOn { client?.start(address: serverAddress, code: pairingCode) }
         } catch {
             problem = "Could not open your notes folder: \(error.localizedDescription)"
         }
     }
+
+    // MARK: sync
+
+    func connect() {
+        guard !serverAddress.trimmingCharacters(in: .whitespaces).isEmpty,
+              !pairingCode.trimmingCharacters(in: .whitespaces).isEmpty else {
+            problem = "Enter the server address and the pairing code first."
+            return
+        }
+        syncOn = true
+        saveSettings()
+        client?.start(address: serverAddress, code: pairingCode)
+    }
+
+    private func saveSettings() {
+        let d = UserDefaults.standard
+        d.set(serverAddress, forKey: "syncAddress")
+        d.set(pairingCode, forKey: "syncCode")
+        d.set(syncOn, forKey: "syncOn")
+    }
+
+    func disconnect() {
+        syncOn = false
+        saveSettings()
+        client?.stop()
+    }
+
+    func wake() { client?.wake() }
+
+    func sendEverythingAgain() {
+        library?.queueEverything()
+        revision += 1
+        client?.engine.push()
+    }
+
+    var pendingCount: Int {
+        _ = revision
+        guard let l = library else { return 0 }
+        return l.pendingItems.count + l.pendingDocs.count + l.pendingFiles.count
+    }
+
+    var counts: (pages: Int, files: Int) {
+        _ = revision
+        guard let l = library else { return (0, 0) }
+        return (l.items.values.filter { $0.type == .page && !$0.deleted }.count, l.store.fileIds().count)
+    }
+
+    var statusText: String {
+        switch syncStatus {
+        case .off: return "Sync is off"
+        case .offline: return pendingCount > 0 ? "Server not reachable · \(pendingCount) changes waiting" : "Server not reachable · will retry"
+        case .connecting: return "Connecting…"
+        case .syncing: return "Syncing…"
+        case .ok: return "Up to date"
+        case .error(let m): return m
+        }
+    }
+
+    // MARK: reading
 
     func children(of parentId: String?) -> [Item] {
         _ = revision
@@ -28,6 +108,24 @@ final class LibraryModel {
         _ = revision
         guard let id else { return nil }
         return library?.items[id]
+    }
+
+    func deletedItems() -> [Item] {
+        _ = revision
+        return library?.deletedItems() ?? []
+    }
+
+    func path(of id: String) -> String {
+        library?.path(of: id).joined(separator: " › ") ?? ""
+    }
+
+    /// Places an item could be moved into.
+    func moveTargets(for item: Item) -> [Item] {
+        _ = revision
+        guard let library, let t = item.type else { return [] }
+        return library.items.values
+            .filter { !$0.deleted && Self.childTypes(of: $0.type).contains(t) && !library.isInside($0.id, item.id) }
+            .sorted { path(of: $0.id).localizedStandardCompare(path(of: $1.id)) == .orderedAscending }
     }
 
     /// What can be created inside an item of this type.
@@ -42,24 +140,6 @@ final class LibraryModel {
         }
     }
 
-    func add(_ type: ItemType, under parentId: String?) {
-        guard let library else { return }
-        do {
-            try library.add(type, under: parentId, title: "New \(type.label.lowercased())")
-            revision += 1
-        } catch {
-            problem = "Could not save: \(error.localizedDescription)"
-        }
-    }
-
-    func rename(_ id: String, to title: String) {
-        change(id) { $0.title = title }
-    }
-
-    func delete(_ id: String) {
-        change(id) { $0.deleted = true }
-    }
-
     func pageSummary(_ id: String) -> String {
         _ = revision
         guard let doc = library?.store.loadDoc(id: id) else { return "Empty page" }
@@ -69,12 +149,31 @@ final class LibraryModel {
 
     var folderDescription: String { "Files › On My iPad › Shadow Note" }
 
+    // MARK: changes
+
+    func add(_ type: ItemType, under parentId: String?) {
+        perform { try $0.add(type, under: parentId, title: "New \(type.label.lowercased())") }
+    }
+
+    func rename(_ id: String, to title: String) { change(id) { $0.title = title } }
+    func setColor(_ id: String, _ hex: String?) { change(id) { $0.color = hex } }
+    func delete(_ id: String) { change(id) { $0.deleted = true } }
+    func restore(_ id: String) { perform { try $0.restore(id) } }
+    func shift(_ id: String, by step: Int) { perform { try $0.shift(id, by: step) } }
+    func move(_ id: String, into parentId: String?) { perform { try $0.move(id, under: parentId) } }
+
     private func change(_ id: String, _ edit: (inout Item) -> Void) {
         guard let library, var it = library.items[id] else { return }
         edit(&it)
+        perform { try $0.update(it) }
+    }
+
+    private func perform(_ body: (Library) throws -> Void) {
+        guard let library else { return }
         do {
-            try library.update(it)
+            try body(library)
             revision += 1
+            client?.engine.push()
         } catch {
             problem = "Could not save: \(error.localizedDescription)"
         }
@@ -102,3 +201,9 @@ extension ItemType {
         }
     }
 }
+
+/// The colours offered for bags, books and sections (same as the web app's palette).
+let itemColors: [(name: String, hex: String)] = [
+    ("Red", "#e5534b"), ("Orange", "#f0883e"), ("Yellow", "#d4a72c"), ("Green", "#57ab5a"),
+    ("Teal", "#39c5cf"), ("Blue", "#539bf5"), ("Purple", "#986ee2"), ("Pink", "#e275ad"),
+]

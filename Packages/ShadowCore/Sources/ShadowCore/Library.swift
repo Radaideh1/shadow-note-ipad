@@ -1,18 +1,31 @@
 import Foundation
 
 /// The library tree in memory, read from and saved to a `FileStore`.
+/// Every change made on this iPad is also remembered as "pending" until the server confirms it.
 public final class Library: @unchecked Sendable {
+    public enum Kind: String, Sendable { case items, docs, files }
+
     public let store: FileStore
     public private(set) var items: [String: Item] = [:]
     public private(set) var state: FileStore.State
+    public private(set) var pendingItems: Set<String>
+    public private(set) var pendingDocs: Set<String>
+    public private(set) var pendingFiles: Set<String>
 
     public init(store: FileStore) {
         self.store = store
-        self.state = store.loadState()
+        let s = store.loadState()
+        state = s
+        pendingItems = Set(s.pendingItems)
+        pendingDocs = Set(s.pendingDocs)
+        pendingFiles = Set(s.pendingFiles)
         for it in store.loadItems() { items[it.id] = it }
     }
 
     public var device: String { state.device }
+    public var hasPending: Bool { !pendingItems.isEmpty || !pendingDocs.isEmpty || !pendingFiles.isEmpty }
+
+    // MARK: reading the tree
 
     /// Children of a parent (nil = the bags), not deleted, in order.
     public func children(of parentId: String?) -> [Item] {
@@ -21,12 +34,44 @@ public final class Library: @unchecked Sendable {
             .sorted { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order }
     }
 
+    /// Everything in the Recycle bin, most recently deleted first.
+    public func deletedItems() -> [Item] {
+        items.values.filter(\.deleted).sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// True when `id` is `ancestor` or lies somewhere inside it.
+    public func isInside(_ id: String, _ ancestor: String) -> Bool {
+        var cur: String? = id
+        var guardCount = 0
+        while let c = cur, guardCount < 64 {
+            if c == ancestor { return true }
+            cur = items[c]?.parentId
+            guardCount += 1
+        }
+        return false
+    }
+
+    /// Titles from the bag down to this item.
+    public func path(of id: String) -> [String] {
+        var out: [String] = []
+        var cur: String? = id
+        var guardCount = 0
+        while let c = cur, let it = items[c], guardCount < 64 {
+            out.insert(it.title.isEmpty ? "Untitled" : it.title, at: 0)
+            cur = it.parentId
+            guardCount += 1
+        }
+        return out
+    }
+
+    // MARK: changes made on this iPad
+
     @discardableResult
     public func add(_ type: ItemType, under parentId: String?, title: String) throws -> Item {
         let last = children(of: parentId).last?.order ?? 0
         let it = Item(type: type, parentId: parentId, title: title, order: last + 1, device: device)
-        try save(it)
-        if type == .page { try store.save(Doc(id: it.id, device: device)) }
+        try saveLocal(it)
+        if type == .page { try saveLocal(Doc(id: it.id, device: device)) }
         return it
     }
 
@@ -34,15 +79,67 @@ public final class Library: @unchecked Sendable {
     public func update(_ item: Item) throws {
         var it = item
         it.touch(device: device)
-        try save(it)
+        try saveLocal(it)
     }
 
-    /// Take a copy that came from elsewhere (the server); keeps it only if it is newer.
+    public func restore(_ id: String) throws {
+        guard var it = items[id] else { return }
+        it.deleted = false
+        try update(it)
+    }
+
+    /// Put an item under a new parent, at a position among its new siblings (nil = at the end).
+    public func move(_ id: String, under parentId: String?, at index: Int? = nil) throws {
+        guard var it = items[id] else { return }
+        if let p = parentId, isInside(p, id) { return } // never inside itself
+        let sibs = children(of: parentId).filter { $0.id != id }
+        let i = min(max(index ?? sibs.count, 0), sibs.count)
+        let before = i > 0 ? sibs[i - 1].order : (sibs.first.map { $0.order - 2 } ?? 0)
+        let after = i < sibs.count ? sibs[i].order : before + 2
+        it.parentId = parentId
+        it.order = (before + after) / 2
+        try update(it)
+    }
+
+    /// Move one place up (-1) or down (+1) among its siblings.
+    public func shift(_ id: String, by step: Int) throws {
+        guard let it = items[id] else { return }
+        let sibs = children(of: it.parentId)
+        guard let i = sibs.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + step
+        guard j >= 0, j < sibs.count else { return }
+        var a = sibs[i], b = sibs[j]
+        let oa = a.order, ob = b.order
+        a.order = ob; b.order = oa == ob ? ob + Double(step) * 0.5 : oa
+        try update(a)
+        try update(b)
+    }
+
+    /// Save a page changed on this iPad.
+    public func saveLocal(_ doc: Doc) throws {
+        var d = doc
+        d.touch(device: device)
+        try store.save(d)
+        pendingDocs.insert(d.id)
+        persist()
+    }
+
+    /// Add a file (a PDF) from this iPad.
+    public func addFile(_ meta: FileMeta, bytes: Data) throws {
+        try store.saveFile(meta, bytes: bytes)
+        pendingFiles.insert(meta.id)
+        persist()
+    }
+
+    // MARK: copies that came from the server
+
+    /// Keeps the incoming item only if it is newer than ours.
     @discardableResult
     public func merge(_ incoming: Item) throws -> Bool {
         if let cur = items[incoming.id],
            !isNewer(updatedAt: incoming.updatedAt, dev: incoming.dev, than: cur.updatedAt, dev: cur.dev) { return false }
-        try save(incoming)
+        try store.save(incoming)
+        items[incoming.id] = incoming
         return true
     }
 
@@ -55,8 +152,60 @@ public final class Library: @unchecked Sendable {
         return true
     }
 
-    private func save(_ it: Item) throws {
+    public func storeIncomingFile(_ meta: FileMeta, bytes: Data) throws {
+        try store.saveFile(meta, bytes: bytes)
+    }
+
+    // MARK: sync bookkeeping
+
+    public func isPending(_ kind: Kind, _ id: String) -> Bool {
+        switch kind {
+        case .items: return pendingItems.contains(id)
+        case .docs: return pendingDocs.contains(id)
+        case .files: return pendingFiles.contains(id)
+        }
+    }
+
+    public func clearPending(_ kind: Kind, _ id: String) {
+        switch kind {
+        case .items: pendingItems.remove(id)
+        case .docs: pendingDocs.remove(id)
+        case .files: pendingFiles.remove(id)
+        }
+        persist()
+    }
+
+    /// Send everything on this iPad again (first connection, or on request).
+    /// `except` holds "items:<id>" / "docs:<id>" / "files:<id>" keys that need not be sent.
+    public func queueEverything(except: Set<String> = []) {
+        pendingItems = Set(items.keys.filter { !except.contains("items:" + $0) })
+        pendingDocs = Set(store.docIds().filter { !except.contains("docs:" + $0) })
+        pendingFiles = Set(store.fileIds().filter { !except.contains("files:" + $0) })
+        persist()
+    }
+
+    public func setSyncRev(_ rev: Double) {
+        guard rev > state.syncRev else { return }
+        state.syncRev = rev
+        persist()
+    }
+
+    public func markSyncedOnce() {
+        state.syncedOnce = true
+        persist()
+    }
+
+    private func saveLocal(_ it: Item) throws {
         try store.save(it)
         items[it.id] = it
+        pendingItems.insert(it.id)
+        persist()
+    }
+
+    private func persist() {
+        state.pendingItems = pendingItems.sorted()
+        state.pendingDocs = pendingDocs.sorted()
+        state.pendingFiles = pendingFiles.sorted()
+        try? store.saveState(state)
     }
 }

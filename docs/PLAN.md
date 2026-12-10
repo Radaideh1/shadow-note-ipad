@@ -24,11 +24,11 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 ## Phase 1 — Library and sync
 | | Task |
 |---|---|
-| ☐ | 1.1 Sidebar: bags → book groups → books → sections → pages, with colours |
-| ☐ | 1.2 Create, rename, move, reorder, delete (with Recycle bin) |
-| ☐ | 1.3 Sync client: same WebSocket protocol as the PC server, pairing code, works offline |
+| ◐ | 1.1 Sidebar: bags → book groups → books → sections → pages, with colours |
+| ◐ | 1.2 Create, rename, move, reorder, delete (with Recycle bin) |
+| ◐ | 1.3 Sync client: same WebSocket protocol as the PC server, pairing code, works offline |
 | ☐ | 1.4 First import: pull every page and file from the server, then check counts match |
-| ☐ | 1.5 Settings: server address, pairing code, theme |
+| ◐ | 1.5 Settings: server address, pairing code, theme |
 
 ## Phase 2 — Writing
 | | Task |

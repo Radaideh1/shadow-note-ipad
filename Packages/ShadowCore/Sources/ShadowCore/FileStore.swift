@@ -15,8 +15,31 @@ public final class FileStore: @unchecked Sendable {
 
     public struct State: Codable, Equatable, Sendable {
         public var device: String
+        /// the last server revision this iPad has seen
         public var syncRev: Double
-        public init(device: String, syncRev: Double) { self.device = device; self.syncRev = syncRev }
+        /// changes made here that the server has not confirmed yet (kept across restarts)
+        public var pendingItems: [String]
+        public var pendingDocs: [String]
+        public var pendingFiles: [String]
+        /// set after the first full exchange with the server
+        public var syncedOnce: Bool
+
+        public init(device: String, syncRev: Double) {
+            self.device = device; self.syncRev = syncRev
+            pendingItems = []; pendingDocs = []; pendingFiles = []; syncedOnce = false
+        }
+
+        enum CodingKeys: String, CodingKey { case device, syncRev, pendingItems, pendingDocs, pendingFiles, syncedOnce }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            device = try c.decode(String.self, forKey: .device)
+            syncRev = try c.decodeIfPresent(Double.self, forKey: .syncRev) ?? 0
+            pendingItems = try c.decodeIfPresent([String].self, forKey: .pendingItems) ?? []
+            pendingDocs = try c.decodeIfPresent([String].self, forKey: .pendingDocs) ?? []
+            pendingFiles = try c.decodeIfPresent([String].self, forKey: .pendingFiles) ?? []
+            syncedOnce = try c.decodeIfPresent(Bool.self, forKey: .syncedOnce) ?? false
+        }
     }
 
     public init(root: URL) throws {
@@ -74,6 +97,10 @@ public final class FileStore: @unchecked Sendable {
     }
 
     // MARK: files
+
+    public func fileIds() -> [String] {
+        ids(in: "files", ext: "bin")
+    }
 
     public func hasFile(id: String) -> Bool {
         isSafeId(id) && fm.fileExists(atPath: url("files", id, "bin").path)
