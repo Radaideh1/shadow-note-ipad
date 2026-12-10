@@ -174,9 +174,12 @@ final class SmokeTests: XCTestCase {
         five.tap()
         ready(5, "from the pages panel")
 
-        // write on the PDF
+        // write on the PDF (the app reopens on the last tab used, so open Draw first)
         let canvas = app.otherElements["pageCanvas"]
-        app.buttons["Finger draws"].tap()
+        app.buttons["Draw"].tap()
+        let fingerDraws = app.buttons["Finger draws"]
+        XCTAssertTrue(fingerDraws.waitForExistence(timeout: 5))
+        fingerDraws.tap()
         expectation(for: NSPredicate(format: "label == %@", "Page, finger drawing"), evaluatedWith: canvas)
         waitForExpectations(timeout: 5)
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
