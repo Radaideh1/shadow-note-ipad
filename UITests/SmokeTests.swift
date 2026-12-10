@@ -142,8 +142,11 @@ final class SmokeTests: XCTestCase {
             app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
         }
 
+        // tap the pill where it is (the corner of the screen confuses the automatic "make visible" step)
+        func tapPill() { pill.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+
         func go(_ n: Int) {
-            pill.tap()
+            tapPill()
             let goTo = menuItem("Go to page…")
             XCTAssertTrue(goTo.waitForExistence(timeout: 5))
             goTo.tap()
@@ -162,7 +165,7 @@ final class SmokeTests: XCTestCase {
         waitForExpectations(timeout: 3)
 
         // all the pages down the side
-        pill.tap()
+        tapPill()
         let show = menuItem("Show pages")
         XCTAssertTrue(show.waitForExistence(timeout: 5))
         show.tap()
