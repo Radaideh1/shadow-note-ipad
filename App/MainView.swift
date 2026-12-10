@@ -17,6 +17,7 @@ struct MainView: View {
     @State private var pickingPDF = false
     @State private var pdfIntoPage = false
     @State private var readingPDF = false
+    @State private var exporting = false
 
     var body: some View {
         GeometryReader { geo in
@@ -46,6 +47,10 @@ struct MainView: View {
         .onChange(of: phase) { _, p in if p == .active { model.wake() } }
         .sheet(isPresented: $ui.showSettings) { SettingsView() }
         .sheet(isPresented: $ui.showBin) { RecycleBinView() }
+        .sheet(isPresented: $exporting) {
+            let t = openPage?.title ?? ""
+            ExportSheet(title: t.isEmpty ? "Untitled page" : t)
+        }
         .sheet(item: $ui.moving) { ref in if let it = model.item(ref.id) { MoveView(item: it) } }
         .alert("Rename", isPresented: Binding(get: { ui.renaming != nil }, set: { if !$0 { ui.renaming = nil } })) {
             TextField("Title", text: $newTitle)
@@ -117,7 +122,8 @@ struct MainView: View {
             }
             if !editor.reading {
                 Ribbon(tab: tab, pageOpen: openPage != nil, addPage: addPage, addSection: addSection,
-                       pickPDF: { into in pdfIntoPage = into; pickingPDF = true })
+                       pickPDF: { into in pdfIntoPage = into; pickingPDF = true },
+                       export: { exporting = true })
             }
             Divider().overlay(Theme.line)
             if let page = openPage {

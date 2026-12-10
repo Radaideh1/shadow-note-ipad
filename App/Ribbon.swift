@@ -11,6 +11,7 @@ struct Ribbon: View {
     let addSection: () -> Void
     /// open the file picker for a PDF: false = as a new page, true = into this page
     let pickPDF: (Bool) -> Void
+    let export: () -> Void
     @State private var picture: PhotosPickerItem?
     @State private var eraserOptions = false
     @State private var shapeOptions = false
@@ -50,6 +51,8 @@ struct Ribbon: View {
         RibbonButton("New page", symbol: "doc.badge.plus", showsLabel: true, action: addPage)
         RibbonButton("New section", symbol: "folder.badge.plus", showsLabel: true, action: addSection)
         RibbonButton("New PDF page", symbol: "doc.richtext", showsLabel: true) { pickPDF(false) }
+        Sep()
+        RibbonButton("Export", symbol: "square.and.arrow.up", showsLabel: true, action: export).disabled(!pageOpen)
     }
 
     @ViewBuilder private var insert: some View {

@@ -379,6 +379,24 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         saveNow()
     }
 
+    // MARK: export
+
+    /// A PDF of this page for sharing or printing (see `PageExporter`).
+    func makeExport(options: PageExporter.Options, title: String, progress: (Int, Int) -> Void) async -> (url: URL?, cells: [ExportCell]) {
+        saveNow()
+        guard let d = doc, let g = geometry, let library else { return (nil, []) }
+        let cells = g.exportCells(doc: d)
+        guard !cells.isEmpty else { return (nil, []) }
+        let ink = PageExporter.printInk(canvas.drawing, white: options.white)
+        guard let data = await PageExporter.pdf(doc: d, geometry: g, drawing: ink, store: library.store, title: title,
+                                                options: options, progress: progress) else { return (nil, cells) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export-" + UUID().uuidString.prefix(8), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(PageExporter.fileName(title))
+        do { try data.write(to: url, options: .atomic) } catch { return (nil, cells) }
+        return (url, cells)
+    }
+
     // MARK: tools
 
     func apply(_ s: ToolSetup) {

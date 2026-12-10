@@ -60,7 +60,6 @@ public enum PDFRaster {
     /// whole page at that width) only that part is drawn: used for sharp detail when zoomed in a lot.
     public static func render(_ doc: CGPDFDocument, index: Int, width: Int, crop: CGRect? = nil) -> CGImage? {
         guard let page = doc.page(at: index + 1) else { return nil }
-        let box = page.getBoxRect(.cropBox)
         let shown = PDFInfo.displaySize(page)
         guard shown.width > 0, shown.height > 0, width > 0 else { return nil }
         let s = CGFloat(width) / shown.width
@@ -77,7 +76,17 @@ public enum PDFRaster {
         ctx.setRenderingIntent(.defaultIntent)
         // move so the wanted part of the whole page lands in this context (CG counts y from the bottom)
         ctx.translateBy(x: -area.minX, y: -(fullH - area.maxY))
-        ctx.scaleBy(x: s, y: s)
+        draw(page, in: ctx, width: CGFloat(width))
+        return ctx.makeImage()
+    }
+
+    /// Draw a page into a context whose y goes up, filling `(0, 0, width, height)` (vector, for printing too).
+    public static func draw(_ page: CGPDFPage, in ctx: CGContext, width: CGFloat) {
+        let box = page.getBoxRect(.cropBox)
+        let shown = PDFInfo.displaySize(page)
+        guard shown.width > 0, shown.height > 0 else { return }
+        ctx.saveGState()
+        ctx.scaleBy(x: width / shown.width, y: width / shown.width)
         let pw = shown.width, ph = shown.height
         switch ((Int(page.rotationAngle) % 360) + 360) % 360 {
         case 90: ctx.translateBy(x: 0, y: ph); ctx.rotate(by: -.pi / 2)
@@ -88,7 +97,7 @@ public enum PDFRaster {
         ctx.translateBy(x: -box.minX, y: -box.minY)
         ctx.clip(to: box)
         ctx.drawPDFPage(page)
-        return ctx.makeImage()
+        ctx.restoreGState()
     }
 }
 

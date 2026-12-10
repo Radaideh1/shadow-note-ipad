@@ -127,3 +127,85 @@ public struct PageGeometry: Equatable, Sendable {
     /// The number printed on an A4 guide: down each column first (1 4 7 / 2 5 8 / 3 6 9).
     public func cellNumber(column: Int, row: Int) -> Int { column * rows + row + 1 }
 }
+
+// MARK: - export
+
+/// One sheet of an export: a part of the board and its size on paper (points).
+public struct ExportCell: Equatable, Sendable {
+    public var x: Double, y: Double, w: Double, h: Double
+    public var pointWidth: Double, pointHeight: Double
+    /// the A4 number on the board (1 4 7 / 2 5 8 …), or the PDF page number
+    public var number: Int
+    public var isPDFPage: Bool
+}
+
+extension PageGeometry {
+    /// What an export prints, like the web app: a PDF page document gives all its pages; an ordinary page gives
+    /// only the A4 pages with something on them, in order down each column, then across.
+    public func exportCells(doc: Doc) -> [ExportCell] {
+        if isPDF, let o = doc.pdfs.first?.object {
+            let sizes = o["pages"]?.array ?? []
+            return pdfPages.filter { $0.file == o["file"]?.string }.enumerated().map { i, r in
+                let s = sizes.indices.contains(i) ? sizes[i].array ?? [] : []
+                return ExportCell(x: r.x, y: r.y, w: r.w, h: r.h, pointWidth: s.first?.double ?? 595.28,
+                                  pointHeight: s.dropFirst().first?.double ?? 841.89, number: i + 1, isPDFPage: true)
+            }
+        }
+        let pw = cellWidth, ph = cellHeight, cols = columns, rws = rows
+        var used = Set<Int>()
+        func add(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double) {
+            guard x1 > x0, y1 > y0, x0.isFinite, y0.isFinite else { return }
+            let c0 = max(0, Int((x0 / pw).rounded(.down))), c1 = min(cols - 1, Int(((x1 - 0.01) / pw).rounded(.down)))
+            let r0 = max(0, Int((y0 / ph).rounded(.down))), r1 = min(rws - 1, Int(((y1 - 0.01) / ph).rounded(.down)))
+            guard c0 <= c1, r0 <= r1 else { return }
+            for c in c0...c1 { for r in r0...r1 { used.insert(c * rws + r) } }
+        }
+        for s in doc.strokes {
+            let b = s.bounds
+            add(b.minX - s.width / 2, b.minY - s.width / 2, b.maxX + s.width / 2, b.maxY + s.width / 2)
+        }
+        for b in doc.blocks {
+            let html = b["html"]?.string ?? ""
+            if html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !html.contains("<img") && !html.contains("todo") { continue }
+            let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = b["w"]?.double ?? 0
+            add(x, y, x + w, y + 60)
+        }
+        for o in doc.images {
+            let x = o["x"]?.double ?? 0, y = o["y"]?.double ?? 0, w = o["w"]?.double ?? 0, h = o["h"]?.double ?? 0
+            let a = (o["r"]?.double ?? 0) * .pi / 180
+            let c = abs(cos(a)), s = abs(sin(a)), cx = x + w / 2, cy = y + h / 2
+            let hw = (w * c + h * s) / 2, hh = (w * s + h * c) / 2
+            add(cx - hw, cy - hh, cx + hw, cy + hh)
+        }
+        for o in doc.pdfs {
+            let x = o["x"]?.double ?? 0, y = o["y"]?.double ?? 0, w = max(100, o["w"]?.double ?? 794)
+            let hgt = (o["pages"]?.array ?? []).reduce(0.0) { t, p in
+                let a = p.array ?? []
+                return t + (a.dropFirst().first?.double ?? 842) * w / max(1, a.first?.double ?? 595) + Paper.pdfGap
+            }
+            add(x, y, x + w, y + hgt + Paper.pdfHeader)
+        }
+        let pt = pw > ph ? (841.89, 595.28) : (595.28, 841.89)
+        var out: [ExportCell] = []
+        for c in 0..<cols {
+            for r in 0..<rws where used.contains(c * rws + r) {
+                out.append(ExportCell(x: Double(c) * pw, y: Double(r) * ph, w: pw, h: ph, pointWidth: pt.0, pointHeight: pt.1,
+                                      number: c * rws + r + 1, isPDFPage: false))
+            }
+        }
+        return out
+    }
+}
+
+extension Paper {
+    /// A colour for white paper, like the web export: light greys and white turn near-black, very light
+    /// colours get darker, everything else stays. Components 0…1.
+    public static func printColor(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
+        let mx = max(r, g, b), mn = min(r, g, b), l = (mx + mn) / 2
+        let sat = mx == mn ? 0 : (mx - mn) / (1 - abs(2 * l - 1))
+        if l > 0.7 && sat < 0.35 { return (29 / 255, 29 / 255, 31 / 255) }
+        if l > 0.78 { return (r * 0.55, g * 0.55, b * 0.55) }
+        return (r, g, b)
+    }
+}

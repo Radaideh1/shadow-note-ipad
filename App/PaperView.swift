@@ -10,14 +10,37 @@ final class PaperView: UIView {
     /// the PDF pages (pictures come and go as you scroll)
     let pdf = PDFPageLayers()
 
-    func build(doc: Doc, geometry g: PageGeometry, store: FileStore) {
+    /// How a page is drawn for printing. `under`: paper and rule lines; `over`: pictures and text (PDF pages
+    /// and ink are drawn between and after them by the exporter).
+    struct PrintStyle {
+        enum Part { case under, over }
+        var part: Part
+        var white: Bool
+        var rules: Bool
+    }
+
+    private var printStyle: PrintStyle?
+
+    func build(doc: Doc, geometry g: PageGeometry, store: FileStore, print: PrintStyle? = nil) {
+        printStyle = print
         subviews.forEach { $0.removeFromSuperview() }
         layer.sublayers?.forEach { $0.removeFromSuperlayer() }
         labels.removeAll(); guideTexts.removeAll()
 
         bounds = CGRect(x: 0, y: 0, width: g.width, height: g.height)
         layer.position = .zero
-        if let bg = doc.paper["bg"]?.string, let c = InkConvert.color(hex: bg) { backgroundColor = c } else { backgroundColor = PageTheme.paper }
+        let paperColor: UIColor = doc.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
+        if let p = print {
+            backgroundColor = p.part == .over ? .clear : (p.white ? .white : paperColor)
+            if p.part == .under {
+                if !g.isPDF && p.rules { addRules(doc: doc, geometry: g) }
+            } else {
+                addImages(doc)
+                addText(doc)
+            }
+            return
+        }
+        backgroundColor = paperColor
 
         if !g.isPDF {
             addRules(doc: doc, geometry: g)
@@ -126,6 +149,23 @@ final class PaperView: UIView {
         }
     }
 
+    /// Text colours for white paper (light text turns dark), like the web export.
+    static func forWhitePaper(_ text: NSAttributedString) -> NSAttributedString {
+        let m = NSMutableAttributedString(attributedString: text)
+        m.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: m.length)) { v, range, _ in
+            guard let c = v as? UIColor else { return }
+            m.addAttribute(.foregroundColor, value: printColor(c), range: range)
+        }
+        return m
+    }
+
+    static func printColor(_ c: UIColor) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return c }
+        let p = Paper.printColor(Double(r), Double(g), Double(b))
+        return UIColor(red: CGFloat(p.0), green: CGFloat(p.1), blue: CGFloat(p.2), alpha: a)
+    }
+
     static func dataURL(_ src: String) -> Data? {
         guard let comma = src.firstIndex(of: ",") else { return nil }
         return Data(base64Encoded: String(src[src.index(after: comma)...]), options: .ignoreUnknownCharacters)
@@ -137,7 +177,9 @@ final class PaperView: UIView {
             let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
             let l = UILabel()
             l.numberOfLines = 0
-            l.attributedText = RichText.attributed(html)
+            var text = RichText.attributed(html)
+            if printStyle?.white == true { text = Self.forWhitePaper(text) }
+            l.attributedText = text
             let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
             l.frame = CGRect(x: x, y: y, width: w, height: ceil(size.height))
             addSubview(l)

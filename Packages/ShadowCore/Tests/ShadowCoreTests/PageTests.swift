@@ -150,3 +150,53 @@ final class InkTests: XCTestCase {
     }
 }
 #endif
+
+final class ExportTests: XCTestCase {
+    private func doc() -> Doc { Doc(id: "d", device: "t") }
+
+    func testOnlyPagesWithWritingInColumnOrder() {
+        var d = doc()
+        // something on A4 1 (top-left), A4 5 (column 2, middle) and A4 3 (column 1, bottom)
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3, points: [100, 100, 0.5, 200, 120, 0.5]),
+                     Stroke(tool: .pen, color: "auto", width: 3, points: [900, 1300, 0.5, 950, 1350, 0.5]),
+                     Stroke(tool: .pen, color: "auto", width: 3, points: [300, 2400, 0.5, 320, 2500, 0.5])]
+        let g = PageGeometry(doc: d, isPDFPage: false)
+        let cells = g.exportCells(doc: d)
+        XCTAssertEqual(cells.map(\.number), [1, 3, 5], "down each column first: 1 2 3 / 4 5 6")
+        XCTAssertEqual(cells[0].pointWidth, 595.28); XCTAssertEqual(cells[0].pointHeight, 841.89)
+        XCTAssertEqual(cells[2].x, 794); XCTAssertEqual(cells[2].y, 1123)
+    }
+
+    func testAStrokeAcrossTwoPagesPrintsBoth() {
+        var d = doc()
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3, points: [700, 100, 0.5, 900, 100, 0.5])]
+        XCTAssertEqual(PageGeometry(doc: d, isPDFPage: false).exportCells(doc: d).map(\.number), [1, 4])
+    }
+
+    func testEmptyTextIsLeftOut() {
+        var d = doc()
+        d.raw["blocks"] = .array([.object(["id": "a", "x": 100, "y": 100, "w": 300, "html": "<p> </p>"]),
+                                  .object(["id": "b", "x": 900, "y": 100, "w": 300, "html": "<p>Hi</p>"])])
+        XCTAssertEqual(PageGeometry(doc: d, isPDFPage: false).exportCells(doc: d).map(\.number), [4])
+    }
+
+    func testAPDFPagePrintsAllItsPagesAtTheirOwnSize() {
+        var d = doc()
+        d.raw["pdfs"] = .array([Library.pdfEntry(fileId: "f1", name: "L", x: 40, y: 110, w: 794, pages: [[612, 792], [842, 595]])])
+        let cells = PageGeometry(doc: d, isPDFPage: true).exportCells(doc: d)
+        XCTAssertEqual(cells.map(\.number), [1, 2])
+        XCTAssertEqual(cells[1].pointWidth, 842); XCTAssertEqual(cells[1].pointHeight, 595)
+        XCTAssertTrue(cells.allSatisfy(\.isPDFPage))
+    }
+
+    func testColoursOnWhitePaper() {
+        let white = Paper.printColor(0.95, 0.95, 0.95)
+        XCTAssertEqual(white.0, 29 / 255, accuracy: 0.001)
+        let red = Paper.printColor(0.9, 0.33, 0.29)
+        XCTAssertEqual(red.0, 0.9, accuracy: 0.001, "strong colours stay")
+        let pale = Paper.printColor(1, 0.9, 0.95)
+        XCTAssertLessThan(pale.0, 0.6, "very light colours get darker")
+        let yellow = Paper.printColor(1, 0.88, 0.3)
+        XCTAssertEqual(yellow.1, 0.88, accuracy: 0.001, "a yellow highlighter stays yellow")
+    }
+}

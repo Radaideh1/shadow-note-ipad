@@ -158,6 +158,10 @@ final class Editor {
     func setPaper(_ key: String, _ value: JSON) { host?.setPaper(key, value) }
     func insertPicture(_ data: Data) { host?.insertPicture(data) }
     func goToPage(_ n: Int) { host?.goToPDFPage(n) }
+    func export(options: PageExporter.Options, title: String, progress: (Int, Int) -> Void) async -> (url: URL?, cells: [ExportCell]) {
+        guard let host else { return (nil, []) }
+        return await host.makeExport(options: options, title: title, progress: progress)
+    }
     func insertPDF(fileId: String, name: String, pages: [[Double]]) { host?.insertPDF(fileId: fileId, name: name, pages: pages) }
 
     var rule: String { paper["rule"]?.string ?? "lines-college" }

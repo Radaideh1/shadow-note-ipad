@@ -137,9 +137,14 @@ final class SmokeTests: XCTestCase {
         ready(1, "opened")
         print("PDF TIMING: first page drawn \(Int(Date().timeIntervalSince(opened) * 1000)) ms after tapping (includes UI test overhead)")
 
+        // menu items can show up as buttons or menu items, depending on the iOS version
+        func menuItem(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+
         func go(_ n: Int) {
             pill.tap()
-            let goTo = app.buttons["Go to page…"]
+            let goTo = menuItem("Go to page…")
             XCTAssertTrue(goTo.waitForExistence(timeout: 5))
             goTo.tap()
             let field = app.alerts.textFields.firstMatch
@@ -158,7 +163,7 @@ final class SmokeTests: XCTestCase {
 
         // all the pages down the side
         pill.tap()
-        let show = app.buttons["Show pages"]
+        let show = menuItem("Show pages")
         XCTAssertTrue(show.waitForExistence(timeout: 5))
         show.tap()
         let five = app.buttons["Page 5"]
@@ -175,6 +180,18 @@ final class SmokeTests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
         expectation(for: NSPredicate(format: "value == %@", "1 strokes"), evaluatedWith: canvas)
         waitForExpectations(timeout: 10)
+
+        // export: all 40 pages with the ink, ready to share or print
+        app.buttons["Home"].tap()
+        let export = app.buttons["Export"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        let exportStart = Date()
+        export.tap()
+        let share = app.buttons["sharePDF"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 30), "the export PDF is made")
+        print("PDF TIMING: export of 40 pages took \(Int(Date().timeIntervalSince(exportStart) * 1000)) ms")
+        XCTAssertTrue(app.staticTexts["All 40 pages of this PDF, with your notes."].exists)
+        app.buttons["Done"].tap()
 
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "PDF page"
