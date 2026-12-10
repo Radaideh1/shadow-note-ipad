@@ -33,21 +33,21 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 ## Phase 2 — Writing
 | | Task |
 |---|---|
-| ◐ | 2.1 Page canvas: fixed board of 6 × 3 A4 pages, smooth zoom and scroll |
-| ◐ | 2.2 PencilKit ink ↔ Shadow Note strokes (both directions, nothing lost) |
-| ◐ | 2.3 Pens and highlighters (one even highlighter layer), colours, widths |
-| ◐ | 2.4 Erasers (stroke / point / all), scribble to erase, lasso move and copy |
-| ◐ | 2.5 Rule lines, grid, dots, page colour, A4 guides (1 4 7 / 2 5 8 / 3 6 9) |
+| ☑ | 2.1 Page canvas: fixed board of 6 × 3 A4 pages, smooth zoom and scroll (zoom kept per page) |
+| ☑ | 2.2 PencilKit ink ↔ Shadow Note strokes (both directions; untouched strokes kept exactly) |
+| ◐ | 2.3 Pens and highlighters (done: the web app's 4 pens and 2 highlighters; to do: one even highlighter layer, choosing colours and widths) |
+| ◐ | 2.4 Erasers and lasso (done: stroke eraser, lasso, Pencil double-tap; to do: point eraser, erase all, scribble to erase) |
+| ☑ | 2.5 Rule lines, grid, dots, page colour, A4 guides (1 4 7 / 2 5 8 / 3 6 9) |
 | ☐ | 2.6 Hold the pen for the tool wheel; shapes; ruler |
-| ◐ | 2.7 Undo / redo; palm rejection checks (PencilKit does most of it) |
+| ◐ | 2.7 Undo / redo (done); palm rejection (PencilKit's own; to check on the iPad) |
 
 ## Phase 3 — Everything else on a page
 | | Task |
 |---|---|
-| ☐ | 3.1 Text boxes: Arabic and English, headings, lists, to-dos |
-| ☐ | 3.2 Pictures: insert, move, resize, rotate, lock |
+| ◐ | 3.1 Text boxes: Arabic and English, headings, lists, to-dos (shown; editing to do) |
+| ◐ | 3.2 Pictures: insert, move, resize, rotate, lock (shown; editing to do) |
 | ☐ | 3.3 Templates: maths, K-maps, logic, all the ESP and IoT parts, your own |
-| ☐ | 3.4 PDF pages (PDFKit) with ink on top, page jump |
+| ◐ | 3.4 PDF pages (PDFKit) with ink on top, page jump (shown sharp with ink; page jump to do) |
 
 ## Phase 4 — Output and comfort
 | | Task |
@@ -70,6 +70,7 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 ---
 
 ## How each step is checked
-- `ShadowCore` has tests that run on GitHub's Mac on every push.
+- `ShadowCore` has tests that run on GitHub's Mac on every push, including a sync test against the real PC server.
+- A simulator test opens the app on an iPad simulator, opens a page, writes a stroke, waits for the save and undoes it.
 - The app is built for the iPad on every push; the `.ipa` is attached to the run.
 - Pen feel and anything visual is checked by you on the iPad.
