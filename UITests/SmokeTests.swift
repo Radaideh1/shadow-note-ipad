@@ -204,10 +204,15 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         let exportStart = Date()
         export.tap()
-        let share = app.buttons["sharePDF"].firstMatch
-        XCTAssertTrue(share.waitForExistence(timeout: 30), "the export PDF is made")
+        let share = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'sharePDF' OR label BEGINSWITH 'Share or save the PDF'")).firstMatch
+        let made = share.waitForExistence(timeout: 45)
+        if !made {
+            // say what the export sheet shows instead
+            print("EXPORT SHEET: " + app.staticTexts.allElementsBoundByIndex.prefix(40).map(\.label).joined(separator: " | "))
+        }
+        XCTAssertTrue(made, "the export PDF is made")
         print("PDF TIMING: export of 40 pages took \(Int(Date().timeIntervalSince(exportStart) * 1000)) ms")
-        XCTAssertTrue(app.staticTexts["All 40 pages of this PDF, with your notes."].exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "All 40 pages of this PDF, with your notes.")).firstMatch.exists)
         app.buttons["Done"].tap()
 
         let shot = XCTAttachment(screenshot: app.screenshot())

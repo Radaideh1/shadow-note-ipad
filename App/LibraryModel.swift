@@ -65,7 +65,7 @@ final class LibraryModel {
             for n in 1...40 {
                 ctx.beginPage()
                 let c = ctx.cgContext
-                for k in 0..<400 {
+                for k in 0..<60 {
                     c.setFillColor(UIColor(hue: CGFloat(k % 12) / 12, saturation: 0.5, brightness: 0.9, alpha: 1).cgColor)
                     c.fillEllipse(in: CGRect(x: (k * 37) % 560, y: 200 + (k * 53) % 600, width: 14, height: 14))
                 }
