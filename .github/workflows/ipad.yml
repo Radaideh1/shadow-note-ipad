@@ -56,6 +56,33 @@ jobs:
           xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
             -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 300
 
+      - name: Crash reports (if the app crashed)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, json, os
+          files = sorted(glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/ShadowNote*')), key=os.path.getmtime)
+          print(f"{len(files)} crash report(s)")
+          for f in files[-2:]:
+              print("====", os.path.basename(f))
+              text = open(f, errors='replace').read()
+              head, _, body = text.partition('\n')
+              try:
+                  d = json.loads(body)
+              except Exception:
+                  print(text[:6000]); continue
+              print("exception:", json.dumps(d.get('exception')), "| reason:", json.dumps(d.get('termination', {}).get('indicator') or d.get('termination')))
+              for k in ('asi', 'lastExceptionBacktrace'):
+                  if d.get(k): print(k, json.dumps(d[k])[:3000])
+              imgs = d.get('usedImages', [])
+              for t in d.get('threads', []):
+                  if not t.get('triggered'): continue
+                  print("crashed thread:", t.get('name') or t.get('queue') or '')
+                  for fr in t.get('frames', [])[:40]:
+                      img = imgs[fr['imageIndex']].get('name', '?') if fr.get('imageIndex') is not None and fr['imageIndex'] < len(imgs) else '?'
+                      print(f"  {img:28} {fr.get('symbol', '?')} +{fr.get('symbolLocation', '')}  {fr.get('sourceFile', '')}:{fr.get('sourceLine', '')}")
+          PY
+
       - name: Keep the simulator results
         if: always()
         uses: actions/upload-artifact@v4
