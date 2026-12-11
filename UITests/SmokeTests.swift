@@ -275,12 +275,12 @@ final class SmokeTests: XCTestCase {
         // search
         let search = app.textFields["Search templates"]
         search.tap()
-        search.typeText("K-map")
+        search.typeText("K-map\n")
         XCTAssertTrue(any("K-map · 4 variables").waitForExistence(timeout: 5), "search finds templates in every category")
         XCTAssertFalse(any("AND gate").exists)
-        app.buttons["Clear search"].tap()
+        Self.shot(app, "templates-search")
 
-        // press and hold to choose, remove it, then restore it from Removed
+        // press and hold to choose, remove it, then restore it from Removed (a category clears the search)
         app.buttons["K-maps & tables"].tap()
         let k2 = any("K-map · 2 variables")
         XCTAssertTrue(k2.waitForExistence(timeout: 5))
