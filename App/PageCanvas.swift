@@ -455,6 +455,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let loc = g.location(in: canvas)
         let p = CGPoint(x: loc.x / z, y: loc.y / z)
         let r = PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8)
+        NSLog("SNTitle: tap at page %.0f,%.0f zoom %.2f offset %.0f,%.0f hit %d", p.x, p.y, z, canvas.contentOffset.x, canvas.contentOffset.y, r.contains(p) ? 1 : 0)
         guard r.contains(p) else { return }
         // a dot the pen or finger just left on the title is taken away
         if Date().timeIntervalSince(lastStrokeAt) < 1.0, let last = canvas.drawing.strokes.last,
@@ -491,7 +492,24 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         accessibilityElements = [f]
         updateHead()
         layoutTitleField()
-        f.becomeFirstResponder()
+        titleEditStarted = Date()
+        // a moment later, so the tap that opened it has finished
+        DispatchQueue.main.async { [weak f] in
+            let ok = f?.becomeFirstResponder() ?? false
+            NSLog("SNTitle: editing started, keyboard %d", ok ? 1 : 0)
+        }
+    }
+
+    private var titleEditStarted = Date.distantPast
+    private var titleReturnPressed = false
+
+    func textFieldShouldEndEditing(_ textField: UITextField) -> Bool {
+        // something else taking the focus right after opening does not close the title
+        if !titleReturnPressed && Date().timeIntervalSince(titleEditStarted) < 0.6 {
+            NSLog("SNTitle: kept open (focus was taken right away)")
+            return false
+        }
+        return true
     }
 
     private func layoutTitleField() {
@@ -504,12 +522,15 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        titleReturnPressed = true
         textField.resignFirstResponder()
         return true
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         let new = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        NSLog("SNTitle: editing ended")
+        titleReturnPressed = false
         textField.removeFromSuperview()
         titleField = nil
         accessibilityElements = nil

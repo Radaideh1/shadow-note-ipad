@@ -34,7 +34,10 @@ final class SmokeTests: XCTestCase {
         // the page title at the top of the page: tap it and type, like the web app
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 150, dy: 40)).tap()
         let titleField = app.textFields["Page title"]
-        XCTAssertTrue(titleField.waitForExistence(timeout: 10), "tapping the title area opens the title for typing")
+        if !titleField.waitForExistence(timeout: 10) {
+            print("TREE: " + app.debugDescription.split(separator: "\n").filter { $0.contains("TextField") || $0.contains("pageCanvas") || $0.contains("Page title") }.joined(separator: " | "))
+        }
+        XCTAssertTrue(titleField.exists, "tapping the title area opens the title for typing")
         titleField.typeText("Lecture 1\n")
         XCTAssertTrue(app.staticTexts["Lecture 1"].waitForExistence(timeout: 10), "the new title shows in the pages list")
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
