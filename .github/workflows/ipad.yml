@@ -57,8 +57,21 @@ jobs:
           xcrun simctl boot "$UDID" 2>/dev/null || true
           xcrun simctl bootstatus "$UDID" -b
           sleep 25
+          set +e
           xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
-            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -retry-tests-on-failure -test-iterations 2 -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET|TREE:|SHOT\\|" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 1500
+            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -retry-tests-on-failure -test-iterations 2 -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET|TREE:|SHOT\\|" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" > ui.log
+          code=${PIPESTATUS[0]}
+          set -e
+          # screenshots first, then the test steps (so failures are never pushed out of the log by pictures)
+          grep -F 'SHOT|' ui.log || true
+          grep -vF 'SHOT|' ui.log | tail -n 1200
+          echo "---- every test case ----"
+          grep -E "^Test Case|error: -\[" ui.log | cut -c1-400 || true
+          echo "---- result bundle summary ----"
+          xcrun xcresulttool get test-results summary --path SmokeTest.xcresult --compact 2>/dev/null \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k: d.get(k) for k in ('result','totalTestCount','passedTests','failedTests','skippedTests','expectedFailures','testFailures')}, indent=1)[:6000])" || true
+          echo "xcodebuild exit code: $code"
+          exit $code
 
       - name: Crash reports (if the app crashed)
         if: always()
