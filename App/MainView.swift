@@ -13,6 +13,11 @@ struct MainView: View {
     @AppStorage("ui.tab") private var tab = "draw"
     @AppStorage("ui.nav") private var navRaw = NavState.all.rawValue
     @AppStorage("ui.bag") private var bagId = ""
+    /// the page open on the right in split view ("" = no split)
+    @AppStorage("ui.side") private var sidePageId = ""
+    /// how much of the width the right page takes
+    @AppStorage("ui.splitFraction") private var splitFraction = 0.46
+    @State private var pickingSide = false
     @State private var newTitle = ""
     @State private var pickingPDF = false
     @State private var pdfIntoPage = false
@@ -55,6 +60,14 @@ struct MainView: View {
             ExportSheet(title: t.isEmpty ? "Untitled page" : t).environment(editor)
         }
         .sheet(item: $ui.moving) { ref in if let it = model.item(ref.id) { MoveView(item: it) } }
+        .sheet(isPresented: $pickingSide) {
+            SidePagePicker(bookId: bookId, exclude: pageId) { id in pickingSide = false; openOnRight(id) }
+        }
+        .onChange(of: ui.sideRequest) { _, id in
+            guard let id else { return }
+            ui.sideRequest = nil
+            openOnRight(id)
+        }
         .alert("Rename", isPresented: Binding(get: { ui.renaming != nil }, set: { if !$0 { ui.renaming = nil } })) {
             TextField("Title", text: $newTitle)
             Button("Save") { if let r = ui.renaming { model.rename(r.id, to: newTitle) }; ui.renaming = nil }
@@ -181,13 +194,28 @@ struct MainView: View {
             if !editor.reading {
                 Ribbon(tab: tab, pageOpen: openPage != nil, addPage: addPage, addSection: addSection,
                        pickPDF: { into in pdfIntoPage = into; pickingPDF = true },
-                       export: { exporting = true })
+                       export: { exporting = true },
+                       splitOn: sidePage != nil, toggleSplit: toggleSplit)
             }
             Divider().overlay(Theme.line)
             Group {
                 if let page = openPage {
-                    // a new look rebuilds the page (paper and ink colours)
-                    PageScreen(page: page).id(page.id + ThemeStore.shared.mode.rawValue)
+                    GeometryReader { g in
+                        HStack(spacing: 0) {
+                            // a new look rebuilds the page (paper and ink colours)
+                            PageScreen(page: page, side: 0, split: sidePage != nil)
+                                .id(page.id + ThemeStore.shared.mode.rawValue)
+                            if let right = sidePage {
+                                SplitDivider(fraction: $splitFraction, total: g.size.width)
+                                PageScreen(page: right, side: 1, split: true,
+                                           onClose: { withAnimation(.snappy) { sidePageId = "" } },
+                                           onSwap: swapSides)
+                                    .id(right.id + "-right-" + ThemeStore.shared.mode.rawValue)
+                                    .frame(width: Self.rightWidth(splitFraction, total: g.size.width))
+                                    .transition(.move(edge: .trailing))
+                            }
+                        }
+                    }
                 } else {
                     ContentUnavailableView(model.item(bookId) == nil ? "Pick a book" : "Choose a page",
                                            systemImage: "doc.text",
@@ -214,6 +242,44 @@ struct MainView: View {
                 }
             }
         }
+    }
+
+    /// The page open on the right (not the same as the left one).
+    private var sidePage: Item? {
+        guard let p = model.item(sidePageId), p.type == .page, !p.deleted, p.id != pageId else { return nil }
+        return p
+    }
+
+    static func rightWidth(_ fraction: Double, total: CGFloat) -> CGFloat {
+        max(280, min(total - 360, total * fraction))
+    }
+
+    /// Split view on or off. On: the next page of the section (or the one before), else choose one.
+    private func toggleSplit() {
+        if sidePage != nil { withAnimation(.snappy) { sidePageId = "" }; return }
+        guard let page = openPage else { return }
+        let siblings = model.children(of: page.parentId).filter { $0.type == .page }
+        let i = siblings.firstIndex(where: { $0.id == page.id }) ?? 0
+        if let next = siblings.indices.contains(i + 1) ? siblings[i + 1] : (i > 0 ? siblings[i - 1] : nil) {
+            openOnRight(next.id)
+        } else {
+            pickingSide = true
+        }
+    }
+
+    private func openOnRight(_ id: String) {
+        guard id != pageId else { return }
+        if openPage == nil { pageId = id; return }
+        // make room: the bags and books step aside, sections and pages can stay
+        if nav == .all { setNav(.pages) }
+        withAnimation(.snappy) { sidePageId = id }
+    }
+
+    private func swapSides() {
+        guard let right = sidePage else { return }
+        let left = pageId
+        pageId = right.id
+        sidePageId = left
     }
 
     private var openPage: Item? {

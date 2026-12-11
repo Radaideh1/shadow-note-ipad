@@ -40,17 +40,24 @@ struct PageCanvas: UIViewRepresentable {
     let title: String
     let created: Double
     let onTitle: (String) -> Void
+    /// 0 = left (or the only page), 1 = right in split view
+    var side = 0
+    let state: PageState
 
     func makeUIView(context: Context) -> PageCanvasHost {
         let h = PageCanvasHost(frame: .zero)
+        h.side = side
         h.editor = editor
-        editor.host = h
+        h.state = state
+        state.host = h
+        editor.register(h)
         return h
     }
 
     func updateUIView(_ h: PageCanvasHost, context: Context) {
         h.editor = editor
-        editor.host = h
+        h.state = state
+        state.host = h
         h.onSaved = onSaved
         h.onTitle = onTitle
         h.setHead(title: title, created: created)
@@ -68,6 +75,7 @@ struct PageCanvas: UIViewRepresentable {
 
     static func dismantleUIView(_ h: PageCanvasHost, coordinator: ()) {
         h.saveNow()
+        h.editor?.unregister(h)
     }
 }
 
@@ -154,6 +162,30 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     var onSaved: (() -> Void)?
     weak var editor: Editor?
+    /// this page's PDF pill, pages panel and title box
+    weak var state: PageState?
+    /// 0 = left (or the only page), 1 = right
+    var side = 0
+    /// the ribbon works on this page (with two pages, the one touched last)
+    var isActive: Bool { editor?.host === self }
+
+    /// Any touch on this page makes it the one the ribbon works on.
+    private lazy var touchWatch: InkPreviewRecognizer = {
+        let g = InkPreviewRecognizer()
+        g.delegate = self
+        g.onPoints = { [weak self] pts, _ in
+            guard let self, pts.count == 1 else { return }
+            self.editor?.activate(self)
+        }
+        return g
+    }()
+
+    /// Show this page's paper and zoom in the ribbon (when it becomes the active page).
+    func showStateInEditor() {
+        guard let editor else { return }
+        editor.paper = doc?.paper ?? [:]
+        editor.zoomPercent = Int((canvas.zoomScale * 100).rounded())
+    }
 
     /// zoom and position per page, for this session
     private static var viewState: [String: (zoom: CGFloat, offset: CGPoint)] = [:]
@@ -184,6 +216,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.pdf.onChange = { [weak self] in self?.updatePDFStatus() }
 
         canvas.addGestureRecognizer(wheelPress)
+        canvas.addGestureRecognizer(touchWatch)
         canvas.addGestureRecognizer(hlPreview)
         canvas.addGestureRecognizer(titleTap)
         canvas.addGestureRecognizer(shapePan)
@@ -250,7 +283,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         geometry = g
         auto = Self.autoInk(for: d.paper)
         paper.build(doc: d, geometry: g, store: library.store)
-        editor?.paper = d.paper
+        if isActive { editor?.paper = d.paper }
         updateHead()
         pdfShown(reset: true)
 
@@ -318,7 +351,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let maxY = max(0, canvas.contentSize.height - canvas.bounds.height)
         canvas.contentOffset = CGPoint(x: min(max(offset.x, 0), maxX), y: min(max(offset.y, 0), maxY))
         let pct = Int((zoom * 100).rounded())
-        if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
+        if isActive, editor?.zoomPercent != pct { editor?.zoomPercent = pct }
         visibleChanged(settled: true)
     }
 
@@ -356,31 +389,31 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func pdfShown(reset: Bool) {
         if reset && Self.uiTest { HangWatch.reset() }
         let refs = paper.pdf.refs
-        if editor?.pdfPages != refs { editor?.pdfPages = refs }
-        if refs.isEmpty, editor?.showPages == true { editor?.showPages = false }
+        if state?.pdfPages != refs { state?.pdfPages = refs }
+        if refs.isEmpty, state?.showPages == true { state?.showPages = false }
         if reset { jumpStart = CACurrentMediaTime(); jumpTimed = false; lastStatusPage = 0 }
         updatePDFStatus()
     }
 
     /// The page number under the middle of the screen, and whether it is drawn (for the page pill and the tests).
     private func updatePDFStatus() {
-        guard let editor else { return }
+        guard let state else { return }
         let pages = paper.pdf.pages
         guard !pages.isEmpty, let i = paper.pdf.pageIndex(atY: visibleRect.midY) else {
-            if editor.pdfPage != 0 { editor.pdfPage = 0 }
-            if !editor.pdfStatus.isEmpty { editor.pdfStatus = "" }
+            if state.pdfPage != 0 { state.pdfPage = 0 }
+            if !state.pdfStatus.isEmpty { state.pdfStatus = "" }
             return
         }
         let n = i + 1
-        if editor.pdfPage != n { editor.pdfPage = n }
+        if state.pdfPage != n { state.pdfPage = n }
         if n != lastStatusPage { lastStatusPage = n }
         var status = "\(n): loading"
         if paper.pdf.isReady(i) {
-            if !jumpTimed { jumpTimed = true; editor.pdfReadyMs = Int((CACurrentMediaTime() - jumpStart) * 1000) }
+            if !jumpTimed { jumpTimed = true; state.pdfReadyMs = Int((CACurrentMediaTime() - jumpStart) * 1000) }
             status = "\(n): \(pages[i].source.isEmpty ? "ready" : pages[i].source)"
         }
         if Self.uiTest { status += " · stall \(HangWatch.maxMs)" }
-        if editor.pdfStatus != status { editor.pdfStatus = status }
+        if state.pdfStatus != status { state.pdfStatus = status }
     }
 
     /// Show PDF page `n` (1-based) from its top.
@@ -500,7 +533,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func beginTitleEdit() {
         let paperColour = doc?.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
         titleEditing = true
-        editor?.titleEdit = Editor.TitleEdit(frame: titleFrame(), fontSize: 28 * canvas.zoomScale, text: headTitle,
+        state?.titleEdit = PageState.TitleEdit(frame: titleFrame(), fontSize: 28 * canvas.zoomScale, text: headTitle,
                                              paper: Color(uiColor: paperColour),
                                              ink: paperColour.lightness > 0.5 ? Color(rgb: 0x1d1d1f) : Color(rgb: 0xeeeef0))
         updateHead()
@@ -519,19 +552,19 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Keep the title box over the title while scrolling and zooming.
     private func layoutTitleField() {
-        guard titleEditing, var t = editor?.titleEdit else { return }
+        guard titleEditing, var t = state?.titleEdit else { return }
         let f = titleFrame()
         guard f != t.frame else { return }
         t.frame = f
         t.fontSize = 28 * canvas.zoomScale
-        editor?.titleEdit = t
+        state?.titleEdit = t
     }
 
     /// The title box closed (return, or tapping elsewhere).
     func finishTitleEdit(_ text: String) {
         guard titleEditing else { return }
         titleEditing = false
-        editor?.titleEdit = nil
+        state?.titleEdit = nil
         let new = text.trimmingCharacters(in: .whitespacesAndNewlines)
         NSLog("SNTitle: editing ended")
         if new != headTitle {
@@ -543,7 +576,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Starting to write on the page closes the title box.
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        if titleEditing { editor?.titleDoneRequest += 1 }
+        if titleEditing { state?.titleDoneRequest += 1 }
     }
 
     // MARK: highlighter layer
@@ -683,6 +716,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func isRulerGesture(_ g: UIGestureRecognizer) -> Bool { g === rulerPan || g === rulerTurn }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if g === touchWatch || other === touchWatch { return true }
         if g === wheelPress || other === wheelPress || g === hlPreview || other === hlPreview || g === titleTap || other === titleTap { return true }
         return isRulerGesture(g) && isRulerGesture(other)
     }
@@ -988,7 +1022,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         geometry = g
         auto = Self.autoInk(for: p)
         paper.build(doc: d, geometry: g, store: library.store)
-        editor?.paper = p
+        if isActive { editor?.paper = p }
         updateHead()
         pdfShown(reset: false)
         if auto != oldAuto {
@@ -1072,7 +1106,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
         layoutTitleField()
         let pct = Int((canvas.zoomScale * 100).rounded())
-        if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
+        if isActive, editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

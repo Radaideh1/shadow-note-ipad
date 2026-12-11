@@ -3,23 +3,23 @@ import ShadowCore
 
 /// "12 / 40" in the corner of a PDF page. Tap: go to a page, or show all pages.
 struct PDFPagePill: View {
-    @Environment(Editor.self) private var editor
+    @Environment(PageState.self) private var state
     @State private var asking = false
     @State private var typed = ""
 
     var body: some View {
         Menu {
             Button { typed = ""; asking = true } label: { Label("Go to page…", systemImage: "arrow.right.doc.on.clipboard") }
-            Button { withAnimation(.snappy) { editor.showPages.toggle() } } label: {
-                Label(editor.showPages ? "Hide pages" : "Show pages", systemImage: "square.grid.2x2")
+            Button { withAnimation(.snappy) { state.showPages.toggle() } } label: {
+                Label(state.showPages ? "Hide pages" : "Show pages", systemImage: "square.grid.2x2")
             }
             Divider()
-            Button { editor.goToPage(1) } label: { Label("First page", systemImage: "arrow.up.to.line") }
-            Button { editor.goToPage(editor.pdfPages.count) } label: { Label("Last page", systemImage: "arrow.down.to.line") }
+            Button { state.goToPage(1) } label: { Label("First page", systemImage: "arrow.up.to.line") }
+            Button { state.goToPage(state.pdfPages.count) } label: { Label("Last page", systemImage: "arrow.down.to.line") }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "doc.richtext").font(.system(size: 12, weight: .semibold))
-                Text("\(max(editor.pdfPage, 1)) / \(editor.pdfPages.count)")
+                Text("\(max(state.pdfPage, 1)) / \(state.pdfPages.count)")
                     .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
             }
             .foregroundStyle(Theme.ink)
@@ -28,29 +28,29 @@ struct PDFPagePill: View {
             .overlay(Capsule().stroke(Theme.line))
         }
         .accessibilityIdentifier("pdfPagePill")
-        .accessibilityLabel("Page \(max(editor.pdfPage, 1)) of \(editor.pdfPages.count)")
-        .accessibilityValue(editor.pdfStatus)
+        .accessibilityLabel("Page \(max(state.pdfPage, 1)) of \(state.pdfPages.count)")
+        .accessibilityValue(state.pdfStatus)
         .alert("Go to page", isPresented: $asking) {
-            TextField("1 – \(editor.pdfPages.count)", text: $typed)
+            TextField("1 – \(state.pdfPages.count)", text: $typed)
                 .keyboardType(.numberPad)
-            Button("Go") { if let n = Int(typed.trimmingCharacters(in: .whitespaces)) { editor.goToPage(n) } }
+            Button("Go") { if let n = Int(typed.trimmingCharacters(in: .whitespaces)) { state.goToPage(n) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This PDF has \(editor.pdfPages.count) pages.")
+            Text("This PDF has \(state.pdfPages.count) pages.")
         }
     }
 }
 
 /// All the pages of the PDF down the side; tap one to go there.
 struct PDFPagesPanel: View {
-    @Environment(Editor.self) private var editor
+    @Environment(PageState.self) private var state
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text("Pages").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
                 Spacer()
-                Button { withAnimation(.snappy) { editor.showPages = false } } label: {
+                Button { withAnimation(.snappy) { state.showPages = false } } label: {
                     Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
@@ -60,15 +60,15 @@ struct PDFPagesPanel: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(editor.pdfPages) { ref in
-                            Button { editor.goToPage(ref.number) } label: {
+                        ForEach(state.pdfPages) { ref in
+                            Button { state.goToPage(ref.number) } label: {
                                 VStack(spacing: 4) {
                                     PDFThumb(ref: ref)
                                         .frame(width: 104, height: 104 * ref.aspect)
                                         .overlay(RoundedRectangle(cornerRadius: 3)
-                                            .stroke(ref.number == editor.pdfPage ? Theme.accent : Theme.line, lineWidth: ref.number == editor.pdfPage ? 2.5 : 1))
+                                            .stroke(ref.number == state.pdfPage ? Theme.accent : Theme.line, lineWidth: ref.number == state.pdfPage ? 2.5 : 1))
                                     Text("\(ref.number)").font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(ref.number == editor.pdfPage ? Theme.accent : Theme.mute)
+                                        .foregroundStyle(ref.number == state.pdfPage ? Theme.accent : Theme.mute)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -78,7 +78,7 @@ struct PDFPagesPanel: View {
                     }
                     .padding(.vertical, 10)
                 }
-                .onAppear { reader.scrollTo(max(editor.pdfPage, 1), anchor: .center) }
+                .onAppear { reader.scrollTo(max(state.pdfPage, 1), anchor: .center) }
             }
         }
         .frame(width: 138)

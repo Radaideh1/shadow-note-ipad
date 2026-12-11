@@ -191,6 +191,25 @@ final class SmokeTests: XCTestCase {
             sleep(1)
             Self.shot(app, mode)
         }
+        // split view: the next page (the PDF) opens on the right; swap the sides and back, then close
+        app.buttons["View"].tap()
+        let splitButton = app.buttons["Split view"]
+        XCTAssertTrue(splitButton.waitForExistence(timeout: 5))
+        splitButton.tap()
+        let closeSplit = app.buttons["Close split view"]
+        XCTAssertTrue(closeSplit.waitForExistence(timeout: 10), "a second page opens on the right")
+        XCTAssertTrue(app.buttons["pdfPagePill"].waitForExistence(timeout: 15), "the next page, the PDF, is on the right")
+        XCTAssertEqual(app.otherElements.matching(identifier: "pageCanvas").count, 2, "two pages side by side")
+        Self.shot(app, "split")
+        app.buttons["Swap sides"].tap()
+        sleep(2)
+        Self.shot(app, "split-swapped")
+        app.buttons["Swap sides"].tap()
+        sleep(1)
+        closeSplit.tap()
+        expectation(for: NSPredicate(format: "count == 1"), evaluatedWith: app.otherElements.matching(identifier: "pageCanvas"))
+        waitForExpectations(timeout: 10)
+
         look("Light")
         look("Black & grey")
 

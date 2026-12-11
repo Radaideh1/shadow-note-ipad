@@ -43,30 +43,32 @@ final class Editor {
     var zoomPercent = 100
     /// the open page's paper settings
     var paper: [String: JSON] = [:]
-    /// the open page's PDF pages (empty when it has none)
-    var pdfPages: [PDFPageRef] = []
-    /// the PDF page in the middle of the screen (1-based, 0 = none)
-    var pdfPage = 0
-    /// "12: memory", "12: loading"… for the page pill (and the tests)
-    var pdfStatus = ""
-    /// how long the last jump took until the page was drawn
-    var pdfReadyMs = 0
-    var showPages = false
-
-    /// The page title box while you type in it (placed over the title on the page).
-    struct TitleEdit: Equatable {
-        var frame: CGRect
-        var fontSize: CGFloat
-        var text: String
-        var paper: Color
-        var ink: Color
-    }
-    var titleEdit: TitleEdit?
-    /// asks the open title box to close (you started writing on the page)
-    var titleDoneRequest = 0
-    func finishTitle(_ text: String) { host?.finishTitleEdit(text) }
-
+    /// The page the ribbon works on: the one you touched last (with two pages side by side).
     @ObservationIgnored weak var host: PageCanvasHost?
+    @ObservationIgnored private let hosts = NSHashTable<PageCanvasHost>.weakObjects()
+    /// 0 = left (or the only page), 1 = right
+    private(set) var activeSide = 0
+
+    func register(_ h: PageCanvasHost) {
+        hosts.add(h)
+        // a new page on the side that was active (or the first page) takes over
+        if host == nil || host === h || host?.side == h.side { host = h; activeSide = h.side }
+    }
+
+    func activate(_ h: PageCanvasHost) {
+        guard host !== h else { return }
+        host = h
+        activeSide = h.side
+        h.showStateInEditor()
+    }
+
+    func unregister(_ h: PageCanvasHost) {
+        hosts.remove(h)
+        guard host === h else { return }
+        host = hosts.allObjects.first
+        activeSide = host?.side ?? 0
+        host?.showStateInEditor()
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -181,7 +183,6 @@ final class Editor {
     func fit() { host?.fitWidth() }
     func setPaper(_ key: String, _ value: JSON) { host?.setPaper(key, value) }
     func insertPicture(_ data: Data) { host?.insertPicture(data) }
-    func goToPage(_ n: Int) { host?.goToPDFPage(n) }
     func export(options: PageExporter.Options, title: String, progress: (Int, Int) -> Void) async -> (url: URL?, cells: [ExportCell]) {
         guard let host else { return (nil, []) }
         return await host.makeExport(options: options, title: title, progress: progress)

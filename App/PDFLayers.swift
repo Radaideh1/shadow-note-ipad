@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import ShadowCore
 
 /// The one cache of rendered PDF pages for the whole app (all pages, all screens).
@@ -227,4 +228,33 @@ final class PDFPageLayers {
             }
         }
     }
+}
+
+/// What one page on screen shows besides the page itself: its PDF page number and pages panel, and the
+/// title box. Each side of a split has its own.
+@Observable
+@MainActor
+final class PageState {
+    var pdfPages: [PDFPageRef] = []
+    var pdfPage = 0
+    var pdfStatus = ""
+    var pdfReadyMs = 0
+    var showPages = false
+
+    /// The page title box while you type in it (placed over the title on the page).
+    struct TitleEdit: Equatable {
+        var frame: CGRect
+        var fontSize: CGFloat
+        var text: String
+        var paper: Color
+        var ink: Color
+    }
+    var titleEdit: TitleEdit?
+    /// asks the open title box to close (you started writing on the page)
+    var titleDoneRequest = 0
+
+    @ObservationIgnored weak var host: PageCanvasHost?
+
+    func goToPage(_ n: Int) { host?.goToPDFPage(n) }
+    func finishTitle(_ text: String) { host?.finishTitleEdit(text) }
 }

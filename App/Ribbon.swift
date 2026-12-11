@@ -12,6 +12,8 @@ struct Ribbon: View {
     /// open the file picker for a PDF: false = as a new page, true = into this page
     let pickPDF: (Bool) -> Void
     let export: () -> Void
+    var splitOn = false
+    var toggleSplit: () -> Void = {}
     @State private var picture: PhotosPickerItem?
     @State private var eraserOptions = false
     @State private var shapeOptions = false
@@ -138,6 +140,8 @@ struct Ribbon: View {
         .accessibilityLabel("Page colour")
         .popover(isPresented: $colourOpen) { PageColourPopover().environment(editor) }
 
+        RibbonToggle("Split view", symbol: "rectangle.split.2x1", showsLabel: true,
+                     isOn: Binding(get: { splitOn }, set: { _ in toggleSplit() }))
         RibbonToggle("A4 guides", symbol: "doc", showsLabel: true,
                      isOn: Binding(get: { editor.a4 }, set: { editor.setPaper("a4", .bool($0)) }))
         Menu {

@@ -324,6 +324,9 @@ struct ItemMenu: View {
                 Label("New \(t.label.lowercased())", systemImage: t.symbol)
             }
         }
+        if item.type == .page {
+            Button { ui.sideRequest = item.id } label: { Label("Open on the right", systemImage: "rectangle.split.2x1") }
+        }
         Button { ui.renaming = ShadowItemRef(id: item.id) } label: { Label("Rename", systemImage: "pencil") }
         if item.type != .page {
             Menu {
@@ -363,5 +366,60 @@ struct Pill: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - split view pieces
+
+/// The bar between the two pages: drag it to make one side wider.
+struct SplitDivider: View {
+    @Binding var fraction: Double
+    let total: CGFloat
+    @State private var start: Double?
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(Theme.line).frame(width: 1)
+            Capsule().fill(Theme.mute.opacity(0.6)).frame(width: 5, height: 52)
+        }
+        .frame(width: 14)
+        .frame(maxHeight: .infinity)
+        .background(Theme.rib)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 1).onChanged { v in
+            let s = start ?? fraction
+            if start == nil { start = fraction }
+            let w = MainView.rightWidth(s - Double(v.translation.width / max(total, 1)), total: total)
+            fraction = Double(w / max(total, 1))
+        }.onEnded { _ in start = nil })
+        .accessibilityLabel("Resize the two pages")
+    }
+}
+
+/// Choose the page to open on the right.
+struct SidePagePicker: View {
+    @Environment(LibraryModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let bookId: String
+    let exclude: String
+    let pick: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(model.children(of: bookId).filter { $0.type == .section }) { s in
+                    Section(s.title.isEmpty ? "Untitled section" : s.title) {
+                        ForEach(model.children(of: s.id).filter { $0.type == .page && $0.id != exclude }) { p in
+                            Button { pick(p.id) } label: {
+                                Label(p.title.isEmpty ? "Untitled page" : p.title, systemImage: p.isPDF ? "doc.richtext" : "doc.text")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Open on the right")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
     }
 }

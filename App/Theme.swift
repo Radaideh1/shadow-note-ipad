@@ -175,6 +175,8 @@ final class AppUI {
     var moving: ShadowItemRef?
     var showSettings = false
     var showBin = false
+    /// "Open on the right": a page to show in split view
+    var sideRequest: String?
 }
 
 /// A small wrapper so sheets can be driven by an item id.
