@@ -121,7 +121,7 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - ☑ Page menu › Open on the right; drag the bar between them (each side at least 280 pt); swap; close
 - ☑ The ribbon works on the side touched last (accent line on top of it)
 
-## Templates (in progress)
+## Templates (done)
 - ☑ The web's 82 templates (scripts/make-templates.js runs the web code → App/Resources/templates.json)
 - ☑ Native SVG drawing (ShadowCore `SVGImage`): sharp at any zoom, vector in exports; light pages turn
   them dark with the web's colours (invert + hue 180°), boards with real colours (`keep`) stay as they are
@@ -131,3 +131,6 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - ☑ My templates: "New from the page", draw a box around writing, name it
 - ☑ Tap a picture or template (finger, or the pen with the lasso): move, resize from a corner, turn with the
   handle or two fingers, turn 90°, straighten, lock, delete — all with Undo
+- ☑ Tests: renderer (every web template, paths, arcs, text, nested templates), library doc, picture geometry;
+  simulator test of the whole flow; CI warms the simulator and retries once if its test runner can't start
+- ☐ Next: text and image editing (step 4)
