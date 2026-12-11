@@ -1,5 +1,6 @@
 import Foundation
 import QuartzCore
+import UIKit
 
 /// For the automatic tests: measures the longest time the main thread (the screen) was blocked.
 /// Every 50 ms a background timer asks the main thread to answer; the wait is the stall.
@@ -26,4 +27,14 @@ enum HangWatch {
     }
 
     static func reset() { lock.lock(); _max = 0; lock.unlock() }
+
+    /// For the tests: who ends text editing (the call stack goes to the log).
+    static func watchEditing() {
+        NotificationCenter.default.addObserver(forName: UITextField.textDidEndEditingNotification, object: nil, queue: nil) { _ in
+            let stack = Thread.callStackSymbols.prefix(40).map { line in
+                line.split(separator: " ", omittingEmptySubsequences: true).dropFirst(3).joined(separator: " ")
+            }.joined(separator: " <- ")
+            NSLog("SNTitle: end editing stack: %@", stack)
+        }
+    }
 }

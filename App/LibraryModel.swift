@@ -36,7 +36,7 @@ final class LibraryModel {
             if !uiTest, let data = UserDefaults.standard.data(forKey: "paper.default"), let p = try? JSON.parse(data).object {
                 lib.defaultPaper = p
             }
-            if uiTest { Self.seed(lib); HangWatch.start() }
+            if uiTest { Self.seed(lib); HangWatch.start(); HangWatch.watchEditing() }
             library = lib
             let engine = SyncEngine(library: lib)
             engine.onLibraryChange = { [weak self] in self?.revision += 1 }
