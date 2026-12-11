@@ -216,6 +216,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     override func didMoveToWindow() {
         super.didMoveToWindow()
         canvas.undoManager?.levelsOfUndo = 200
+        letTitleTapGoFirst()
     }
 
     // MARK: loading
@@ -259,6 +260,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
         updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
+        DispatchQueue.main.async { [weak self] in self?.letTitleTapGoFirst() }
     }
 
     /// Put a drawing on the canvas without counting it as your writing; re-applies the pen (its "auto" colour may change).
@@ -447,6 +449,31 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         // while the box is open the title underneath is hidden (the box shows it)
         paper.head = PaperView.Head(title: titleEditing ? " " : headTitle, date: date, a4: titleOnA4)
     }
+
+    /// The title tap only counts on the title, and then PencilKit's own tap (its edit menu, which takes the
+    /// keyboard focus) waits for it and does not happen.
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g === titleTap {
+            guard !reading, !titleEditing else { return false }
+            let z = max(canvas.zoomScale, 0.01)
+            let loc = g.location(in: canvas)
+            return PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(CGPoint(x: loc.x / z, y: loc.y / z))
+        }
+        return super.gestureRecognizerShouldBegin(g)
+    }
+
+    /// PencilKit's tap recognizers (on the canvas and its inner views) wait for the title tap to fail.
+    private func letTitleTapGoFirst() {
+        func walk(_ v: UIView) {
+            for r in v.gestureRecognizers ?? [] where r is UITapGestureRecognizer && r !== titleTap && !tapsWaiting.contains(ObjectIdentifier(r)) {
+                r.require(toFail: titleTap)
+                tapsWaiting.insert(ObjectIdentifier(r))
+            }
+            for sub in v.subviews where !(sub is PaperView) { walk(sub) }
+        }
+        walk(canvas)
+    }
+    private var tapsWaiting = Set<ObjectIdentifier>()
 
     @objc private func titleTapped(_ g: UITapGestureRecognizer) {
         guard !reading, !titleEditing else { return }
