@@ -88,3 +88,13 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - ☑ Short ruler (520 pt): one finger moves, two turn; lines starting at its edge snap straight
 - ☑ Shapes: line, arrow, rectangle, circle; hold still at the end of a line to straighten
 - ☑ Eraser options: whole stroke / part, erase whole page (undoable), scribble-to-erase switch
+
+## PDF (done)
+- ☑ Import from Files / Open in / Share, as a new page or into this page (web format: x 40, y 110, w 794)
+- ☑ Background rendering, most wanted page first; memory + disk (Caches) cache: going back to a page is instant
+- ☑ Only pages near the screen hold pictures; very zoomed in: visible part redrawn at full sharpness
+- ☑ Page pill (n / total): go to page, first/last, pages panel with thumbnails
+- ☑ Export / print: A4 pages with writing in 1 4 7 order, or all PDF pages; vector PDF, lines and ink
+- ☑ Tests: core (sizes, rotation, cache order/cancel/disk, export cells, colours) and simulator
+  (page 2 → 10 → back to 2 from memory, main-thread stall < 1.5 s after each jump, export of 40 pages)
+- ☐ Next: split screen (two pages side by side, iPad multi-window)
