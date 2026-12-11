@@ -21,17 +21,18 @@ struct MainView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let narrow = geo.size.width < 1000
+            // the panes push the page aside when there is room for both, otherwise they open over it
+            let narrow = Self.overlays(nav, width: geo.size.width)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
-                    if !narrow && nav != .hidden { columns(narrow: false).transition(.move(edge: .leading)) }
+                    if !narrow && nav != .hidden { columns(narrow: false, width: geo.size.width).transition(.move(edge: .leading)) }
                     main(narrow: narrow)
                 }
                 if narrow && nav != .hidden {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
                         .onTapGesture { setNav(.hidden) }
-                    columns(narrow: true)
+                    columns(narrow: true, width: geo.size.width)
                         .shadow(color: .black.opacity(0.5), radius: 20)
                         .transition(.move(edge: .leading))
                 }
@@ -129,7 +130,20 @@ struct MainView: View {
         if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) }
     }
 
-    private func columns(narrow: Bool) -> some View {
+    static let columnsWidth: CGFloat = 236 + 246 + 276 + 3
+    static let pagesWidth: CGFloat = 277
+    /// room the page needs next to the panes (the Draw ribbon fits)
+    static let pageRoom: CGFloat = 740
+
+    static func overlays(_ nav: NavState, width: CGFloat) -> Bool {
+        switch nav {
+        case .hidden: return false
+        case .pages: return width - pagesWidth < pageRoom
+        case .all: return width - columnsWidth < pageRoom
+        }
+    }
+
+    private func columns(narrow: Bool, width: CGFloat) -> some View {
         HStack(spacing: 0) {
             if nav == .all {
                 BagsColumn(bagId: currentBag, select: selectBag)
@@ -144,7 +158,8 @@ struct MainView: View {
             SectionsColumn(bookId: bookId, pageId: pageId,
                            open: { id in
                                pageId = id
-                               if narrow { setNav(.hidden) }
+                               // over the page: step aside so you can write (keep the pages beside it if they fit)
+                               if narrow { setNav(Self.overlays(.pages, width: width) ? .hidden : .pages) }
                            },
                            back: nav == .pages ? { setNav(.all) } : nil,
                            addSection: addSection, addPage: addPage,

@@ -152,6 +152,10 @@ final class SmokeTests: XCTestCase {
         back.tap()
         XCTAssertTrue(app.staticTexts["Test bag"].waitForExistence(timeout: 5), "all three columns again")
         XCTAssertTrue(app.staticTexts["Test book"].exists)
+        Self.shot(app, "panes-all")
+        // picking a page steps the columns aside so the page is free to write on
+        app.staticTexts["Test page"].tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         look("Dark")
     }
 
