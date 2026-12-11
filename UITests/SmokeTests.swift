@@ -51,6 +51,8 @@ final class SmokeTests: XCTestCase {
         Self.shot(app, "title")
 
         // let a finger draw (the simulator has no Apple Pencil) and write a line
+        // (a retry starts on the tab the last try ended on)
+        app.buttons["Draw"].tap()
         let finger = app.buttons["Finger draws"]
         XCTAssertTrue(finger.waitForExistence(timeout: 5), "the Draw tab should be open")
         finger.tap()
@@ -156,14 +158,14 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(makeDefault.exists)
         makeDefault.tap()
         XCTAssertTrue(app.buttons["New pages will start like this"].waitForExistence(timeout: 5))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.85)).tap()
+        Self.closePopover(app)
         app.buttons["Page colour"].tap()
         let navy = app.buttons["Page colour #0f1b2d"]
         XCTAssertTrue(navy.waitForExistence(timeout: 5), "the page colour window shows the colours")
         navy.tap()
         Self.shot(app, "page-colour")
         app.buttons["No colour"].tap()
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.85)).tap()
+        Self.closePopover(app)
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
         XCTAssertEqual(canvas.value as? String, "2 strokes")
 
@@ -366,6 +368,21 @@ final class SmokeTests: XCTestCase {
         app.buttons["Settings"].tap()
         app.buttons["Dark"].firstMatch.tap()
         app.buttons["Done"].tap()
+    }
+
+    /// Close an open popover without touching the page under it (a stray tap there would write a dot):
+    /// tap iOS's own "tap outside" area near the corner, only if a popover is open.
+    static func closePopover(_ app: XCUIApplication) {
+        let region = app.otherElements["PopoverDismissRegion"].firstMatch
+        if region.waitForExistence(timeout: 2) {
+            region.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.97)).tap()
+        } else if app.popovers.firstMatch.exists {
+            app.popovers.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: -0.5, dy: 0.5)).tap()
+        } else {
+            return
+        }
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.popovers.firstMatch)
+        _ = XCTWaiter.wait(for: [gone], timeout: 3)
     }
 
     /// A small JPEG of the screen in the log, so the look can be checked from the CI log.
