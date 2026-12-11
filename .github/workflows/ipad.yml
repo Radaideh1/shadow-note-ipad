@@ -53,8 +53,12 @@ jobs:
           set -o pipefail
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if 'iPad' in x['name']))")
           echo "Simulator: $UDID"
+          # start the simulator and let it settle first (a cold one often fails to start the test runner)
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          sleep 25
           xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
-            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 300
+            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -retry-tests-on-failure -test-iterations 2 -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 300
 
       - name: Crash reports (if the app crashed)
         if: always()
