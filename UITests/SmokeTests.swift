@@ -41,6 +41,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(titleField.exists, "tapping the title area opens the title for typing")
         titleField.tap()
         sleep(1)
+        // the box starts with the page's title ("Test page"): clear it, then type
+        titleField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
         titleField.typeText("Lecture 1\n")
         XCTAssertTrue(app.staticTexts["Lecture 1"].waitForExistence(timeout: 10), "the new title shows in the pages list")
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
