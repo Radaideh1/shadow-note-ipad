@@ -98,3 +98,13 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - ☑ Tests: core (sizes, rotation, cache order/cancel/disk, export cells, colours) and simulator
   (page 2 → 10 → back to 2 from memory, main-thread stall < 1.5 s after each jump, export of 40 pages)
 - ☐ Next: split screen (two pages side by side, iPad multi-window)
+
+## Look (done)
+- ☑ Settings → Appearance: Light, Dark, Black & grey (OneNote-like) + accent colour (8 + custom)
+- ☑ Pages without a colour, paper ink and text follow the look
+- ☑ OneNote-style panes: -><- shows sections & pages, < opens bags | books | sections & pages;
+  they open over the page when there isn't room beside it
+- ☑ User's white icons tinted by item colour (bag > book > group > section), pen/highlighter pictures
+  in the ribbon and tool wheel; SHADOW NOTE cover as app icon and in the bags column
+- ☑ + Section / + Page / + PDF at the bottom of the sections column
+- ☐ Next: split screen (two pages side by side, iPad multi-window)
