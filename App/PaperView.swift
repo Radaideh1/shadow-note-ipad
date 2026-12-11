@@ -20,6 +20,14 @@ final class PaperView: UIView {
     }
 
     private var printStyle: PrintStyle?
+    /// pictures and templates (under the highlighters and text), so they can be moved without building the page again
+    private let imageLayer: UIView = {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }()
+    private var imageViews: [String: UIView] = [:]
     /// text is dark on light pages
     private var lightPage = false
     private var zoomScale: CGFloat = 1
@@ -98,11 +106,13 @@ final class PaperView: UIView {
         layer.position = .zero
         let paperColor: UIColor = doc.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
         lightPage = paperColor.lightness > 0.5
+        imageLayer.frame = bounds
         if let p = print {
             backgroundColor = p.part == .over ? .clear : (p.white ? .white : paperColor)
             if p.part == .under {
                 if !g.isPDF && p.rules { addRules(doc: doc, geometry: g) }
             } else {
+                addSubview(imageLayer)
                 addImages(doc)
                 addText(doc)
             }
@@ -115,6 +125,7 @@ final class PaperView: UIView {
             if doc.paper["a4"]?.truthy == true { addGuides(g) }
         }
         addPDFPages(g, store: store)
+        addSubview(imageLayer)
         addImages(doc)
         highlights.frame = bounds
         layer.addSublayer(highlights)
@@ -152,6 +163,7 @@ final class PaperView: UIView {
         let s = min(max(z, 1), 4) * UIScreen.main.scale
         for l in labels where l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
         for t in guideTexts { t.contentsScale = s }
+        for case let v as TemplateView in imageLayer.subviews { v.render(zoom: z) }
     }
 
     private func addRules(doc: Doc, geometry g: PageGeometry) {
@@ -228,22 +240,44 @@ final class PaperView: UIView {
     }
 
     private func addImages(_ doc: Doc) {
+        imageLayer.subviews.forEach { $0.removeFromSuperview() }
+        imageViews.removeAll()
         for o in doc.images {
             guard let src = o["src"]?.string else { continue }
-            let frame = CGRect(x: o["x"]?.double ?? 0, y: o["y"]?.double ?? 0, width: o["w"]?.double ?? 10, height: o["h"]?.double ?? 10)
+            let b = PictureBox(o)
+            let frame = CGRect(x: b.x, y: b.y, width: b.w, height: b.h)
             let v: UIView
-            if src.hasPrefix("data:image/svg"), let svg = Self.dataURL(src).flatMap({ String(data: $0, encoding: .utf8) }) {
-                v = SVGTemplateView(frame: frame, svg: svg)
+            if SVGImage.isSVGDataURL(src) {
+                guard let svg = TemplateView.parse(src) else { continue }
+                // drawn for dark pages: on light ones (and on white paper) the colours turn, unless it has real colours
+                let invert = o["keep"]?.truthy != true && (lightPage || printStyle?.white == true)
+                v = TemplateView(frame: frame, svg: svg, invert: invert, zoom: zoomScale, forPrint: printStyle != nil)
             } else if let data = Self.dataURL(src), let img = UIImage(data: data) {
                 let iv = UIImageView(frame: frame)
                 iv.image = img
                 iv.contentMode = .scaleToFill
                 v = iv
             } else { continue }
-            if let deg = o["r"]?.double, deg != 0 { v.transform = CGAffineTransform(rotationAngle: CGFloat(deg * .pi / 180)) }
-            addSubview(v)
+            if b.r != 0 { v.transform = CGAffineTransform(rotationAngle: CGFloat(b.r * .pi / 180)) }
+            imageLayer.addSubview(v)
+            if let id = o["id"]?.string { imageViews[id] = v }
         }
     }
+
+    /// Pictures and templates again (after adding, moving or removing one), the rest of the page untouched.
+    func rebuildImages(_ doc: Doc) { addImages(doc) }
+
+    /// Show a picture somewhere else (while it is being moved, before it is saved).
+    func showPicture(_ id: String, at b: PictureBox) {
+        guard let v = imageViews[id] else { return }
+        v.transform = .identity
+        v.frame = CGRect(x: b.x, y: b.y, width: b.w, height: b.h)
+        if b.r != 0 { v.transform = CGAffineTransform(rotationAngle: CGFloat(b.r * .pi / 180)) }
+        (v as? TemplateView)?.render(zoom: zoomScale)
+    }
+
+    /// What the exporter draws over the PDF pages, in order: pictures and templates, then text.
+    var printViews: [UIView] { imageLayer.subviews + subviews.filter { $0 !== imageLayer } }
 
     /// Text colours for white paper (light text turns dark), like the web export.
     static func forWhitePaper(_ text: NSAttributedString) -> NSAttributedString {
@@ -267,7 +301,11 @@ final class PaperView: UIView {
         return Data(base64Encoded: String(src[src.index(after: comma)...]), options: .ignoreUnknownCharacters)
     }
 
+    /// The text blocks as plain lines and where they are (for making a template from part of the page).
+    private(set) var textParts: [Templates.TextPart] = []
+
     private func addText(_ doc: Doc) {
+        textParts.removeAll()
         for b in doc.blocks {
             guard let html = b["html"]?.string, !html.isEmpty else { continue }
             let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
@@ -279,28 +317,59 @@ final class PaperView: UIView {
             let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
             l.frame = CGRect(x: x, y: y, width: w, height: ceil(size.height))
             addSubview(l)
+            textParts.append(Templates.TextPart(x: x, y: y, w: w, h: Double(l.frame.height), lines: Templates.lines(html: html)))
             labels.append(l)
         }
     }
 
 }
 
-/// Templates are SVG pictures; until they are drawn natively (Phase 3) they show as a labelled frame.
-final class SVGTemplateView: UIView {
-    init(frame: CGRect, svg: String) {
+/// A template (an SVG picture) on the page: drawn natively, sharp again after zooming, and vector in exports.
+final class TemplateView: UIView {
+    let svg: SVGImage
+    let invert: Bool
+    private var drawnKey = ""
+
+    private static let cache = NSCache<NSString, SVGImage>()
+    /// Read once per template (the same template is often on many pages).
+    static func parse(_ src: String) -> SVGImage? {
+        if let s = cache.object(forKey: src as NSString) { return s }
+        guard let s = SVGImage(dataURL: src) else { return nil }
+        cache.setObject(s, forKey: src as NSString)
+        return s
+    }
+
+    init(frame: CGRect, svg: SVGImage, invert: Bool, zoom: CGFloat, forPrint: Bool) {
+        self.svg = svg
+        self.invert = invert
         super.init(frame: frame)
-        backgroundColor = UIColor(white: 1, alpha: 0.03)
-        layer.borderColor = UIColor(white: 1, alpha: 0.25).cgColor
-        layer.borderWidth = 1
-        layer.cornerRadius = 6
-        let l = UILabel(frame: bounds.insetBy(dx: 8, dy: 8))
-        l.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        l.text = "Template"
-        l.textColor = UIColor(white: 1, alpha: 0.45)
-        l.font = .systemFont(ofSize: 13, weight: .medium)
-        l.textAlignment = .center
-        addSubview(l)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        layer.contentsGravity = .resize
+        if !forPrint { render(zoom: zoom) }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Draw it as many pixels as the screen shows (up to 4096 on its long side), only when that changes.
+    func render(zoom: CGFloat) {
+        guard svg.width > 0, bounds.width > 0 else { return }
+        let screen = window?.screen.scale ?? UIScreen.main.scale
+        var s = min(max(zoom, 0.5), 4) * screen * bounds.width / svg.width
+        let side = max(svg.width, svg.height) * s
+        if side > 4096 { s *= 4096 / side }
+        s = max(0.25, (s * 4).rounded(.up) / 4)
+        let key = "\(s)|\(invert)"
+        guard key != drawnKey else { return }
+        drawnKey = key
+        svg.invert = invert
+        layer.contents = svg.image(scale: s)
+    }
+
+    /// For the PDF export: the template as lines and text, not pixels.
+    func drawVector(in ctx: CGContext) {
+        svg.invert = invert
+        svg.draw(in: ctx, size: bounds.size)
+    }
 }

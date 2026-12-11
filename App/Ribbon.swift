@@ -5,6 +5,7 @@ import ShadowCore
 /// The tools under the Home / Insert / Draw / View tabs.
 struct Ribbon: View {
     @Environment(Editor.self) private var editor
+    @Environment(LibraryModel.self) private var model
     let tab: String
     let pageOpen: Bool
     let addPage: () -> Void
@@ -21,6 +22,7 @@ struct Ribbon: View {
 
     @State private var rulesOpen = false
     @State private var colourOpen = false
+    @State private var templatesOpen = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -78,6 +80,18 @@ struct Ribbon: View {
             Button { pickPDF(true) } label: { Label("Into this page", systemImage: "doc.on.doc") }
         } label: { RibbonFace(symbol: "doc.richtext", label: "PDF", showsLabel: true, on: false) }
         .accessibilityLabel("PDF")
+        Sep()
+        templatesButton
+    }
+
+    /// Graphs, K-maps, logic gates, boards and sensors — and your own (on Insert, and on Draw like the web app)
+    private var templatesButton: some View {
+        RibbonButton("Templates", symbol: "square.grid.3x3.square", showsLabel: true) { templatesOpen = true }
+            .popover(isPresented: $templatesOpen, arrowEdge: .top) {
+                TemplatesPanel { templatesOpen = false }
+                    .environment(editor)
+                    .environment(model)
+            }
     }
 
     @ViewBuilder private var draw: some View {
@@ -114,6 +128,7 @@ struct Ribbon: View {
         tool(.shape, "Shape") { Image(systemName: shapeSymbol(editor.shape)).font(.system(size: 19, weight: .medium)) }
             .popover(isPresented: $shapeOptions) { ShapeOptions().environment(editor) }
         RibbonToggle("Ruler", symbol: "ruler", isOn: Binding(get: { editor.ruler }, set: { editor.ruler = $0 }))
+        templatesButton
         RibbonToggle("Finger draws", symbol: "hand.draw", isOn: Binding(get: { editor.fingerDraws }, set: { editor.fingerDraws = $0 }))
     }
 

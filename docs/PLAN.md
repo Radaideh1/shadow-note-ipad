@@ -115,3 +115,19 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - ☑ Rule lines / Page colour windows like the web, "Always create pages like this"
 - ☑ Undo/redo fixed on the left of the ribbon; undo keeps 200 steps per page
 - ☑ Hold a pen and drag it to reorder; ruler turning handle; sync cloud shows its status
+
+## Split screen (done)
+- ☑ View › Split view: the next page (or the one before, or one you pick) opens on the right, like the web
+- ☑ Page menu › Open on the right; drag the bar between them (each side at least 280 pt); swap; close
+- ☑ The ribbon works on the side touched last (accent line on top of it)
+
+## Templates (in progress)
+- ☑ The web's 82 templates (scripts/make-templates.js runs the web code → App/Resources/templates.json)
+- ☑ Native SVG drawing (ShadowCore `SVGImage`): sharp at any zoom, vector in exports; light pages turn
+  them dark with the web's colours (invert + hue 180°), boards with real colours (`keep`) stay as they are
+- ☑ Insert › Templates (and Draw, like the web): search, categories, tap to place in the middle of the screen
+- ☑ Press and hold to choose several, Remove → Removed (restore; your own can be deleted for good);
+  kept in the `tpl-lib` doc like the web, so it syncs both ways
+- ☑ My templates: "New from the page", draw a box around writing, name it
+- ☑ Tap a picture or template (finger, or the pen with the lasso): move, resize from a corner, turn with the
+  handle or two fingers, turn 90°, straighten, lock, delete — all with Undo

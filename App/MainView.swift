@@ -43,6 +43,7 @@ struct MainView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { NoticeView(text: editor.notice) { editor.notice = nil } }
         .background(Theme.bg.ignoresSafeArea())
         .foregroundStyle(Theme.ink)
         .tint(Theme.accent)
@@ -472,3 +473,34 @@ private struct SyncDot: View {
         }
     }
 }
+
+/// A short message at the bottom of the screen that goes away by itself.
+struct NoticeView: View {
+    let text: String?
+    let done: () -> Void
+
+    var body: some View {
+        ZStack {
+            if let text {
+                Text(text)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .background(Capsule().fill(Theme.pane))
+                    .overlay(Capsule().stroke(Theme.line))
+                    .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                    .padding(.bottom, 28)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityIdentifier("notice")
+                    .task(id: text) {
+                        try? await Task.sleep(nanoseconds: 2_600_000_000)
+                        withAnimation(.easeOut(duration: 0.2)) { done() }
+                    }
+            }
+        }
+        .animation(.spring(duration: 0.3), value: text)
+        .allowsHitTesting(false)
+    }
+}
+

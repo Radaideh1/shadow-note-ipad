@@ -64,13 +64,13 @@ enum PageExporter {
                 ctx.restoreGState()
             }
             // 3 pictures and text (only what is on this sheet)
-            for v in over.subviews where v.frame.intersects(cell) {
+            for v in over.printViews where v.frame.intersects(cell) {
                 ctx.saveGState()
                 // place it like the screen does: around its centre, turned if it is turned
                 ctx.translateBy(x: v.center.x, y: v.center.y)
                 ctx.concatenate(v.transform)
                 ctx.translateBy(x: -v.bounds.width / 2, y: -v.bounds.height / 2)
-                v.layer.render(in: ctx)
+                if let t = v as? TemplateView { t.drawVector(in: ctx) } else { v.layer.render(in: ctx) }
                 ctx.restoreGState()
             }
             // 4 ink, as vector lines (sharp at any size, like the web export)

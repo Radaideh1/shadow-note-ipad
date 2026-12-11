@@ -149,6 +149,20 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue), NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         return g
     }()
+    /// a tap on a picture or template chooses it (a finger, or the pen with the lasso)
+    private lazy var pictureTap: UITapGestureRecognizer = {
+        let g = UITapGestureRecognizer(target: self, action: #selector(pictureTapped(_:)))
+        g.cancelsTouchesInView = false
+        g.delegate = self
+        return g
+    }()
+    private let selectionBox = PictureSelectionView()
+    /// what VoiceOver and the tests see as the page
+    private let a11y = UIView()
+    private(set) var selectedPicture: String?
+    private var pictureStart: PictureBox?
+    private var livePicture: PictureBox?
+    private var pickView: TemplatePickView?
     private var headTitle = ""
     private var headCreated: Double = 0
     var onTitle: ((String) -> Void)?
@@ -219,9 +233,18 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.addGestureRecognizer(touchWatch)
         canvas.addGestureRecognizer(hlPreview)
         canvas.addGestureRecognizer(titleTap)
+        canvas.addGestureRecognizer(pictureTap)
         canvas.addGestureRecognizer(shapePan)
         shapePan.isEnabled = false
         updateTouchTypes()
+
+        selectionBox.frame = bounds
+        selectionBox.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        selectionBox.isHidden = true
+        addSubview(selectionBox)
+        selectionBox.onAction = { [weak self] a in self?.pictureAction(a) }
+        selectionBox.onDrag = { [weak self] kind, a, b, state in self?.pictureDragged(kind, from: a, to: b, state: state) }
+        selectionBox.onPinch = { [weak self] k, turn, move, state in self?.picturePinched(k, turn: turn, move: move, state: state) }
 
         ruler.isHidden = true
         addSubview(ruler)
@@ -234,9 +257,16 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: UIApplication.willResignActiveNotification, object: nil)
 
-        isAccessibilityElement = true
-        accessibilityIdentifier = "pageCanvas"
-        accessibilityLabel = "Page"
+        // the page is one element for VoiceOver (and the tests); the picture buttons and the template box sit
+        // beside it, so they can be reached too
+        a11y.frame = bounds
+        a11y.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        a11y.isUserInteractionEnabled = false
+        a11y.isAccessibilityElement = true
+        a11y.accessibilityIdentifier = "pageCanvas"
+        a11y.accessibilityLabel = "Page"
+        insertSubview(a11y, aboveSubview: canvas)
+        canvas.accessibilityElementsHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -290,6 +320,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         setDrawingQuietly(InkConvert.drawing(from: d.strokes, auto: auto))
         canvas.undoManager?.removeAllActions()
         dirty = false
+        if let sel = selectedPicture, !d.images.contains(where: { $0["id"]?.string == sel }) || !keepView { deselectPicture() }
+        if !keepView { endTemplatePick() }
 
         updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
@@ -321,6 +353,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         }
         if !ruler.isHidden { ruler.keepInside(bounds) }
         if let wheel { wheel.frame = bounds }
+        if selectedPicture != nil { layoutSelection() }
     }
 
     /// Size the scrollable area to the board and choose a sensible zoom.
@@ -492,6 +525,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             let loc = g.location(in: canvas)
             return PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(CGPoint(x: loc.x / z, y: loc.y / z))
         }
+        if g === pictureTap {
+            guard !reading, pickView == nil else { return false }
+            return selectedPicture != nil || pictureAt(pagePoint(g.location(in: self))) != nil
+        }
         return super.gestureRecognizerShouldBegin(g)
     }
 
@@ -577,6 +614,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// Starting to write on the page closes the title box.
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         if titleEditing { state?.titleDoneRequest += 1 }
+        if selectedPicture != nil { deselectPicture() }
     }
 
     // MARK: highlighter layer
@@ -668,7 +706,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let policy: PKCanvasViewDrawingPolicy = on ? .anyInput : .pencilOnly
         if canvas.drawingPolicy != policy { canvas.drawingPolicy = policy }
         let label = on ? "Page, finger drawing" : "Page"
-        if accessibilityLabel != label { accessibilityLabel = label }
+        if a11y.accessibilityLabel != label { a11y.accessibilityLabel = label }
         guard on != fingerDraws else { return }
         fingerDraws = on
         updateTouchTypes()
@@ -718,11 +756,18 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if g === touchWatch || other === touchWatch { return true }
         if g === wheelPress || other === wheelPress || g === hlPreview || other === hlPreview || g === titleTap || other === titleTap { return true }
+        if g === pictureTap || other === pictureTap { return true }
         return isRulerGesture(g) && isRulerGesture(other)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if isRulerGesture(g) { return ruler.contains(touch.location(in: self), in: self) }
+        if g === pictureTap {
+            // the pen only chooses pictures with the lasso (otherwise it writes on them); a finger chooses them
+            // unless it is drawing
+            let lasso = setup?.tool == .lasso
+            return touch.type == .pencil ? lasso : (!fingerDraws || lasso)
+        }
         return true
     }
 
@@ -1038,7 +1083,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Put a picture in the middle of what you are looking at.
     func insertPicture(_ data: Data) {
-        guard var d = doc, let image = UIImage(data: data) else { return }
+        guard let d = doc, let image = UIImage(data: data) else { return }
         let maxSide: CGFloat = 1600
         let scale = min(1, maxSide / max(image.size.width, image.size.height))
         let size = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
@@ -1056,13 +1101,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let item: JSON = .object(["id": .string(newId()), "x": .number(Double((visible.midX - w / 2).rounded())),
                                   "y": .number(Double((visible.midY - h / 2).rounded())), "w": .number(Double(w.rounded())),
                                   "h": .number(Double(h.rounded())), "r": 0, "back": false, "src": .string(src)])
-        d.raw["images"] = .array(d.images + [item])
-        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
-        d.strokes = current.strokes
-        originals = current.originals
-        doc = d
-        if let library { paper.build(doc: d, geometry: geometry ?? PageGeometry(doc: d, isPDFPage: false), store: library.store) }
-        dirty = true
+        let old = d.images
+        setImages(old + [item], undoTo: old, name: "Add picture")
         saveNow()
     }
 
@@ -1097,7 +1137,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// For VoiceOver and the automatic tests: how many strokes the page has.
     private func updateAccessibility() {
-        accessibilityValue = "\(canvas.drawing.strokes.count) strokes"
+        let pics = doc?.images.count ?? 0
+        a11y.accessibilityValue = "\(canvas.drawing.strokes.count) strokes" + (pics > 0 ? ", \(pics) picture\(pics == 1 ? "" : "s")" : "")
     }
 
     // MARK: zoom and scroll
@@ -1105,12 +1146,14 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
         layoutTitleField()
+        if selectedPicture != nil { layoutSelection() }
         let pct = Int((canvas.zoomScale * 100).rounded())
         if isActive, editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         layoutTitleField()
+        if selectedPicture != nil { layoutSelection() }
         guard !paper.pdf.pages.isEmpty else { return }
         visibleChanged(settled: false)
         updatePDFStatus()
@@ -1133,3 +1176,225 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         Self.viewState[id] = (canvas.zoomScale, canvas.contentOffset)
     }
 }
+
+// MARK: - pictures and templates: choose, move, resize, turn, lock, delete (with undo), place, make your own
+
+extension PageCanvasHost {
+    /// A point on screen (this view) on the page, in page units.
+    private func pagePoint(_ p: CGPoint) -> CGPoint {
+        let z = max(canvas.zoomScale, 0.01), o = canvas.contentOffset
+        return CGPoint(x: (p.x + o.x) / z, y: (p.y + o.y) / z)
+    }
+
+    private func screenPoint(_ x: Double, _ y: Double) -> CGPoint {
+        let z = canvas.zoomScale, o = canvas.contentOffset
+        return CGPoint(x: CGFloat(x) * z - o.x, y: CGFloat(y) * z - o.y)
+    }
+
+    private func picture(_ id: String) -> JSON? { doc?.images.first { $0["id"]?.string == id } }
+
+    /// The picture on top at this page point.
+    private func pictureAt(_ p: CGPoint) -> String? {
+        doc?.images.reversed().first { PictureBox($0).contains(Double(p.x), Double(p.y), slop: 2) }?["id"]?.string
+    }
+
+    @objc fileprivate func pictureTapped(_ g: UITapGestureRecognizer) {
+        guard !reading else { return }
+        if let id = pictureAt(pagePoint(g.location(in: self))) { selectPicture(id) } else { deselectPicture() }
+    }
+
+    func selectPicture(_ id: String) {
+        selectedPicture = id
+        livePicture = nil
+        selectionBox.isHidden = false
+        bringSubviewToFront(selectionBox)
+        if !ruler.isHidden { bringSubviewToFront(ruler) }
+        layoutSelection()
+        editor?.activate(self)
+        updateAccessibility()
+    }
+
+    func deselectPicture() {
+        guard selectedPicture != nil || !selectionBox.isHidden else { return }
+        selectedPicture = nil
+        livePicture = nil
+        pictureStart = nil
+        selectionBox.isHidden = true
+    }
+
+    private func layoutSelection() {
+        guard let id = selectedPicture, let o = picture(id) else { deselectPicture(); return }
+        let b = livePicture ?? PictureBox(o)
+        let z = Double(max(canvas.zoomScale, 0.01))
+        let knob = b.rotateHandle(distance: 32 / z)
+        selectionBox.frame = bounds
+        selectionBox.show(corners: b.corners.map { screenPoint($0.0, $0.1) }, knob: screenPoint(knob.0, knob.1),
+                          locked: o["lock"]?.truthy == true)
+    }
+
+    private func pictureDragged(_ kind: PictureSelectionView.Drag, from a: CGPoint, to b: CGPoint, state: UIGestureRecognizer.State) {
+        guard let id = selectedPicture, let o = picture(id), o["lock"]?.truthy != true else { return }
+        if state == .began { pictureStart = PictureBox(o) }
+        guard let s = pictureStart else { return }
+        switch state {
+        case .began, .changed, .ended:
+            let p0 = pagePoint(a), p = pagePoint(b)
+            let nb: PictureBox
+            switch kind {
+            case .move: nb = s.moved(dx: Double(p.x - p0.x), dy: Double(p.y - p0.y))
+            case .corner(let c): nb = s.resized(corner: c, from: (Double(p0.x), Double(p0.y)), to: (Double(p.x), Double(p.y)))
+            case .rotate: nb = s.rotated(from: (Double(p0.x), Double(p0.y)), to: (Double(p.x), Double(p.y)))
+            }
+            livePicture = nb
+            paper.showPicture(id, at: nb)
+            layoutSelection()
+            if state == .ended {
+                pictureStart = nil
+                livePicture = nil
+                if nb != s {
+                    let name = kind == .move ? "Move picture" : kind == .rotate ? "Turn picture" : "Resize picture"
+                    changePicture(id, name: name, rebuild: false) { nb.apply(to: $0) }
+                }
+            }
+        default:
+            pictureStart = nil
+            livePicture = nil
+            paper.showPicture(id, at: s)
+            layoutSelection()
+        }
+    }
+
+    private func picturePinched(_ k: CGFloat, turn: CGFloat, move: CGPoint, state: UIGestureRecognizer.State) {
+        guard let id = selectedPicture, let o = picture(id), o["lock"]?.truthy != true else { return }
+        if state == .began { pictureStart = PictureBox(o); return }
+        guard let s = pictureStart else { return }
+        let z = Double(max(canvas.zoomScale, 0.01))
+        let nb = s.pinched(scale: Double(k), turn: Double(turn), dx: Double(move.x) / z, dy: Double(move.y) / z)
+        livePicture = nb
+        paper.showPicture(id, at: nb)
+        layoutSelection()
+        if state == .ended {
+            pictureStart = nil
+            livePicture = nil
+            if nb != s { changePicture(id, name: "Resize picture", rebuild: false) { nb.apply(to: $0) } }
+        }
+    }
+
+    private func pictureAction(_ a: PictureSelectionView.Action) {
+        guard let id = selectedPicture, let d = doc else { return }
+        switch a {
+        case .done: deselectPicture()
+        case .delete:
+            let old = d.images
+            deselectPicture()
+            setImages(old.filter { $0["id"]?.string != id }, undoTo: old, name: "Delete picture")
+            editor?.notice = "Picture deleted — Undo brings it back"
+        case .lock, .unlock:
+            changePicture(id, name: a == .lock ? "Lock picture" : "Unlock picture") { o in
+                var m = o.object ?? [:]
+                if a == .lock { m["lock"] = 1 } else { m.removeValue(forKey: "lock") }
+                return .object(m)
+            }
+            editor?.notice = a == .lock ? "Locked — it will not move by accident" : "Unlocked"
+        case .rotateLeft, .rotateRight, .straighten:
+            changePicture(id, name: "Turn picture") { o in
+                let b = PictureBox(o)
+                let nb = a == .straighten ? b.turned(by: -b.r) : b.turned(by: a == .rotateLeft ? -90 : 90)
+                return nb.apply(to: o)
+            }
+        }
+    }
+
+    private func changePicture(_ id: String, name: String, rebuild: Bool = true, _ f: (JSON) -> JSON) {
+        guard let d = doc else { return }
+        let old = d.images
+        setImages(old.map { $0["id"]?.string == id ? f($0) : $0 }, undoTo: old, name: name, rebuild: rebuild)
+    }
+
+    /// The page's pictures and templates, with undo and redo (on the same Undo as the ink).
+    func setImages(_ images: [JSON], undoTo old: [JSON], name: String, rebuild: Bool = true) {
+        guard var d = doc else { return }
+        if let um = canvas.undoManager {
+            um.registerUndo(withTarget: self) { h in h.setImages(old, undoTo: images, name: name) }
+            um.setActionName(name)
+        }
+        d.raw["images"] = .array(images)
+        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
+        d.strokes = current.strokes
+        originals = current.originals
+        doc = d
+        if rebuild { paper.rebuildImages(d) }
+        if let sel = selectedPicture {
+            if images.contains(where: { $0["id"]?.string == sel }) { layoutSelection() } else { deselectPicture() }
+        }
+        markChanged()
+    }
+
+    /// Put a template in the middle of what you are looking at (like the web app).
+    func insertTemplate(src: String, w: Double, h: Double, keep: Bool) {
+        guard let d = doc, !reading else { return }
+        let v = visibleRect
+        let p = Templates.place(w: w, h: h, visible: (Double(v.minX), Double(v.minY), Double(v.width), Double(v.height)), existing: d.images)
+        var o: [String: JSON] = ["id": .string(newId()), "x": .number(p.x), "y": .number(p.y), "w": .number(p.w), "h": .number(p.h),
+                                 "r": 0, "src": .string(src), "tpl": 1]
+        if keep { o["keep"] = 1 }
+        setImages(d.images + [.object(o)], undoTo: d.images, name: "Add template")
+        saveNow()
+    }
+
+    // MARK: making your own template
+
+    func startTemplatePick() {
+        guard pickView == nil, doc != nil else { return }
+        deselectPicture()
+        let v = TemplatePickView(frame: bounds)
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.onCancel = { [weak self] in self?.endTemplatePick() }
+        v.onBox = { [weak self] r in self?.makeTemplate(from: r) }
+        addSubview(v)
+        pickView = v
+        editor?.activate(self)
+    }
+
+    func endTemplatePick() {
+        pickView?.removeFromSuperview()
+        pickView = nil
+    }
+
+    private func makeTemplate(from r: CGRect) {
+        guard let d = doc, let library else { return }
+        let a = pagePoint(r.origin), b = pagePoint(CGPoint(x: r.maxX, y: r.maxY))
+        let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+        // ink mostly inside the box, pictures and text whose middle is inside it
+        let strokes = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto).strokes.filter { s in
+            let n = s.pointCount
+            guard n > 0 else { return false }
+            var inside = 0
+            for i in 0..<n where box.contains(CGPoint(x: s.points[i * 3], y: s.points[i * 3 + 1])) { inside += 1 }
+            return Double(inside) >= Double(n) * 0.6
+        }
+        let images = d.images.filter { box.contains(CGPoint(x: PictureBox($0).cx, y: PictureBox($0).cy)) }
+        let texts = paper.textParts.filter { box.contains(CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2)) }
+        guard let made = Templates.make(strokes: strokes, images: images, texts: texts) else {
+            pickView?.clearBox()
+            pickView?.flash("Nothing inside — draw the box around some writing")
+            return
+        }
+        let alert = UIAlertController(title: "Name this template", message: nil, preferredStyle: .alert)
+        alert.addTextField { f in f.placeholder = "My template"; f.autocapitalizationType = .sentences; f.accessibilityLabel = "Template name" }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.pickView?.clearBox() })
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            var lib = library.doc(Templates.libraryId) ?? Doc(id: Templates.libraryId, device: library.device)
+            _ = Templates.addMine(made, name: alert?.textFields?.first?.text ?? "", to: &lib)
+            try? library.saveLocal(lib)
+            self.onSaved?()
+            self.endTemplatePick()
+            self.editor?.notice = "Saved to My templates — Insert › Templates"
+        })
+        var top = window?.rootViewController
+        while let p = top?.presentedViewController { top = p }
+        top?.present(alert, animated: true)
+    }
+}
+

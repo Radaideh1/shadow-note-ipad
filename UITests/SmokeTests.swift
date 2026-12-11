@@ -234,6 +234,140 @@ final class SmokeTests: XCTestCase {
         look("Dark")
     }
 
+    /// Templates like the web app: the library window (categories, search, remove and restore), placing one,
+    /// choosing it to turn, move and delete it (with undo), keeping part of the page as your own, and light pages.
+    func testTemplates() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
+        let page = app.staticTexts["Test page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20), "the book pane should list the page")
+        page.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        func value(_ v: String, _ why: String = "") {
+            expectation(for: NSPredicate(format: "value == %@", v), evaluatedWith: canvas)
+            waitForExpectations(timeout: 10)
+        }
+        value("2 strokes")
+        func any(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+
+        // the library window: the web's templates, drawn
+        app.buttons["Insert"].tap()
+        let open = app.buttons["Templates"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        let plane = any("Coordinate plane")
+        XCTAssertTrue(plane.waitForExistence(timeout: 10), "Maths & graphs shows its templates")
+        sleep(2)
+        Self.shot(app, "templates-maths")
+        app.buttons["ESP & boards"].tap()
+        XCTAssertTrue(any("ESP32 DevKit (30 pins)").waitForExistence(timeout: 5), "the boards show")
+        sleep(2)
+        Self.shot(app, "templates-esp")
+        app.buttons["Logic gates"].tap()
+        sleep(2)
+        Self.shot(app, "templates-gates")
+
+        // search
+        let search = app.textFields["Search templates"]
+        search.tap()
+        search.typeText("K-map")
+        XCTAssertTrue(any("K-map · 4 variables").waitForExistence(timeout: 5), "search finds templates in every category")
+        XCTAssertFalse(any("AND gate").exists)
+        app.buttons["Clear search"].tap()
+
+        // press and hold to choose, remove it, then restore it from Removed
+        app.buttons["K-maps & tables"].tap()
+        let k2 = any("K-map · 2 variables")
+        XCTAssertTrue(k2.waitForExistence(timeout: 5))
+        k2.press(forDuration: 1.2)
+        XCTAssertTrue(app.staticTexts["1 selected"].waitForExistence(timeout: 5), "holding a card starts choosing")
+        Self.shot(app, "templates-select")
+        app.buttons["Remove"].firstMatch.tap()
+        let confirm = app.alerts.buttons["Remove"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let removed = app.buttons["Removed · 1"]
+        XCTAssertTrue(removed.waitForExistence(timeout: 5), "removed templates are kept under Removed")
+        XCTAssertFalse(k2.exists)
+        removed.tap()
+        let restore = app.buttons["Restore"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        restore.tap()
+        XCTAssertTrue(k2.waitForExistence(timeout: 5), "restored")
+
+        // place one: it goes in the middle of the screen
+        app.buttons["Maths & graphs"].tap()
+        XCTAssertTrue(plane.waitForExistence(timeout: 5))
+        plane.tap()
+        value("2 strokes, 1 picture")
+        sleep(1)
+        Self.shot(app, "template-placed")
+
+        // a finger tap chooses it: turn it, undo; delete it, undo
+        let middle = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.tap()
+        let turn = app.buttons["Rotate right"]
+        XCTAssertTrue(turn.waitForExistence(timeout: 5), "tapping a template chooses it")
+        Self.shot(app, "template-chosen")
+        turn.tap()
+        sleep(1)
+        Self.shot(app, "template-turned")
+        let undo = app.buttons["Undo"].firstMatch
+        undo.tap()
+        app.buttons["Delete picture"].tap()
+        value("2 strokes")
+        undo.tap()
+        value("2 strokes, 1 picture")
+        // drag it a little, then let it go
+        middle.tap()
+        XCTAssertTrue(app.buttons["Lock picture"].waitForExistence(timeout: 5))
+        middle.press(forDuration: 0.3, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.58)))
+        sleep(1)
+        Self.shot(app, "template-moved")
+        app.buttons["Done with picture"].tap()
+        XCTAssertFalse(app.buttons["Rotate right"].exists)
+
+        // your own template: draw a box around the writing and name it
+        open.tap()
+        app.buttons["My templates"].tap()
+        let new = any("New from the page")
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        new.tap()
+        XCTAssertTrue(app.staticTexts["Draw a box around what you want to keep as a template"].waitForExistence(timeout: 5))
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.22))
+            .press(forDuration: 0.3, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.96)))
+        let name = app.alerts["Name this template"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10), "after the box it asks for a name")
+        name.textFields.firstMatch.typeText("Ohm notes")
+        name.buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Saved to My templates — Insert › Templates"].waitForExistence(timeout: 5))
+        open.tap()
+        let mine = any("Ohm notes")
+        XCTAssertTrue(mine.waitForExistence(timeout: 5), "it is in My templates")
+        sleep(2)
+        Self.shot(app, "my-templates")
+        mine.tap()
+        value("2 strokes, 2 pictures")
+        sleep(1)
+        Self.shot(app, "my-template-placed")
+
+        // on a light page the templates turn dark (unless they have real colours), like the web
+        app.buttons["Settings"].tap()
+        let light = app.buttons["Light"].firstMatch
+        XCTAssertTrue(light.waitForExistence(timeout: 5))
+        light.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        sleep(2)
+        Self.shot(app, "templates-light")
+        app.buttons["Settings"].tap()
+        app.buttons["Dark"].firstMatch.tap()
+        app.buttons["Done"].tap()
+    }
+
     /// A small JPEG of the screen in the log, so the look can be checked from the CI log.
     static func shot(_ app: XCUIApplication, _ name: String) {
         let full = app.screenshot()

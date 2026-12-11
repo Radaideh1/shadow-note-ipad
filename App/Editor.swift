@@ -48,6 +48,8 @@ final class Editor {
     @ObservationIgnored private let hosts = NSHashTable<PageCanvasHost>.weakObjects()
     /// 0 = left (or the only page), 1 = right
     private(set) var activeSide = 0
+    /// a short message shown at the bottom for a moment ("Template removed")
+    var notice: String?
 
     func register(_ h: PageCanvasHost) {
         hosts.add(h)
@@ -183,6 +185,9 @@ final class Editor {
     func fit() { host?.fitWidth() }
     func setPaper(_ key: String, _ value: JSON) { host?.setPaper(key, value) }
     func insertPicture(_ data: Data) { host?.insertPicture(data) }
+    func insertTemplate(src: String, w: Double, h: Double, keep: Bool) { host?.insertTemplate(src: src, w: w, h: h, keep: keep) }
+    /// "New from the page": draw a box around writing to keep it as a template
+    func startTemplatePick() { host?.startTemplatePick() }
     func export(options: PageExporter.Options, title: String, progress: (Int, Int) -> Void) async -> (url: URL?, cells: [ExportCell]) {
         guard let host else { return (nil, []) }
         return await host.makeExport(options: options, title: title, progress: progress)
