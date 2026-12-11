@@ -59,7 +59,10 @@ private struct TitleBox: View {
             .onSubmit(done)
             .onAppear {
                 text = edit.text
-                DispatchQueue.main.async { focused = true }
+                // ask for the keyboard a few times while the box settles in
+                for delay in [0.0, 0.15, 0.4, 0.8] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { if !finished && !focused { focused = true } }
+                }
             }
             .onChange(of: focused) { _, f in if !f { done() } }
             .onChange(of: editor.titleDoneRequest) { _, _ in done() }
