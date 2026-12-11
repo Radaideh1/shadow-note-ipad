@@ -356,6 +356,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         else if p.rect.minX * z > x + canvas.bounds.width || p.rect.maxX * z < x { x = min(max(p.rect.minX * z, 0), maxX) }
         let y = min(max((p.rect.minY - 12) * z, 0), maxY)
         jumpStart = CACurrentMediaTime(); jumpTimed = false
+        if Self.uiTest { HangWatch.reset() }
         canvas.setContentOffset(CGPoint(x: x, y: y), animated: false)
         visibleChanged(settled: true)
         remember()

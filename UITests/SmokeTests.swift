@@ -129,10 +129,19 @@ final class SmokeTests: XCTestCase {
         let pill = app.buttons["pdfPagePill"]
         XCTAssertTrue(pill.waitForExistence(timeout: 15), "a PDF page shows its page pill")
 
+        // the longest the screen was blocked since the PDF opened or the last page jump (a freeze shows here)
+        func checkStall(_ why: String) {
+            let status = pill.value as? String ?? ""
+            if let ms = Int(status.components(separatedBy: "stall ").last ?? "") {
+                XCTAssertLessThan(ms, 1500, "the app must not freeze (\(why))")
+            }
+        }
+
         func ready(_ n: Int, _ why: String) {
             expectation(for: NSPredicate(format: "value BEGINSWITH %@ AND NOT (value CONTAINS 'loading')", "\(n): "), evaluatedWith: pill)
             waitForExpectations(timeout: 15)
             print("PDF STATUS page \(n) (\(why)): \(pill.value as? String ?? "?")")
+            checkStall(why)
         }
         ready(1, "opened")
         print("PDF TIMING: first page drawn \(Int(Date().timeIntervalSince(opened) * 1000)) ms after tapping (includes UI test overhead)")
@@ -164,6 +173,7 @@ final class SmokeTests: XCTestCase {
         expectation(for: NSPredicate(format: "value BEGINSWITH %@", "2: memory"), evaluatedWith: pill)
         waitForExpectations(timeout: 3)
         print("PDF STATUS page 2 (straight back): \(pill.value as? String ?? "?")")
+        checkStall("straight back to page 2")
 
         // all the pages down the side
         tapPill()
@@ -174,13 +184,6 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(five.waitForExistence(timeout: 5), "the pages panel lists the pages")
         five.tap()
         ready(5, "from the pages panel")
-
-        // the longest time the screen was blocked since the PDF opened: a freeze would show here
-        let status = pill.value as? String ?? ""
-        print("PDF TIMING: longest main-thread stall while using the PDF: \(status.components(separatedBy: "stall ").last ?? "?") ms")
-        if let ms = Int(status.components(separatedBy: "stall ").last ?? "") {
-            XCTAssertLessThan(ms, 1500, "the app must not freeze while using a PDF")
-        }
 
         // write on the PDF (the app reopens on the last tab used, so open Draw first)
         let canvas = app.otherElements["pageCanvas"]
