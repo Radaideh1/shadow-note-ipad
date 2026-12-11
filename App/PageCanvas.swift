@@ -392,8 +392,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard let d = doc, let g = geometry, let library else { return (nil, []) }
         let cells = g.exportCells(doc: d)
         guard !cells.isEmpty else { return (nil, []) }
-        let ink = PageExporter.printInk(canvas.drawing, white: options.white)
-        guard let data = await PageExporter.pdf(doc: d, geometry: g, drawing: ink, store: library.store, title: title,
+        guard let data = await PageExporter.pdf(doc: d, geometry: g, auto: auto, store: library.store, title: title,
                                                 options: options, progress: progress) else { return (nil, cells) }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export-" + UUID().uuidString.prefix(8), isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

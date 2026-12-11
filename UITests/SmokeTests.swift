@@ -4,11 +4,19 @@ import XCTest
 final class SmokeTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    func testOpenAPageAndWrite() throws {
-        XCUIDevice.shared.orientation = .landscapeLeft
+    /// Start the app with test notes and wait until it is really up (the CI simulator can be slow to start it).
+    static func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-uitest"]
         app.launch()
+        _ = app.wait(for: .runningForeground, timeout: 90)
+        sleep(4)
+        return app
+    }
+
+    func testOpenAPageAndWrite() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
 
         // the Bags pane shows the sample book, and the book pane its page
         XCTAssertTrue(app.staticTexts["Test book"].firstMatch.waitForExistence(timeout: 20), "the Bags pane should list the book")
@@ -118,9 +126,7 @@ final class SmokeTests: XCTestCase {
     /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.
     func testPDFIsFastAndRemembersPages() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = XCUIApplication()
-        app.launchArguments = ["-uitest"]
-        app.launch()
+        let app = Self.launch()
 
         let item = app.staticTexts["Test PDF"]
         XCTAssertTrue(item.waitForExistence(timeout: 20), "the book pane should list the PDF page")

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import PencilKit
 import ShadowCore
 
 /// Makes a PDF of a page, like the web app's export: PDF pages and rule lines stay vector (sharp at any size),
@@ -12,7 +11,7 @@ enum PageExporter {
         var rules = true
     }
 
-    static func pdf(doc: Doc, geometry g: PageGeometry, drawing: PKDrawing, store: FileStore, title: String,
+    static func pdf(doc: Doc, geometry g: PageGeometry, auto: UIColor, store: FileStore, title: String,
                     options: Options, progress: (Int, Int) -> Void) async -> Data? {
         let cells = g.exportCells(doc: doc)
         guard !cells.isEmpty else { return nil }
@@ -61,15 +60,8 @@ enum PageExporter {
             // 3 pictures and text (only what is on this sheet)
             for v in over.subviews { v.isHidden = !v.frame.intersects(cell) }
             over.layer.render(in: ctx)
-            // 4 ink, at print sharpness
-            let inkHere = drawing.strokes.filter { $0.renderBounds.intersects(cell) }
-            if !inkHere.isEmpty {
-                var img: UIImage?
-                UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                    img = PKDrawing(strokes: inkHere).image(from: cell, scale: 3)
-                }
-                img?.draw(in: cell)
-            }
+            // 4 ink, as vector lines (sharp at any size, like the web export)
+            drawInk(doc.strokes, in: ctx, cell: cell, white: options.white, auto: auto)
 
             UIGraphicsPopContext()
             ctx.restoreGState()
@@ -81,14 +73,60 @@ enum PageExporter {
         return data as Data
     }
 
-    /// The ink as it should look on paper: light ink turns dark on white paper.
-    static func printInk(_ d: PKDrawing, white: Bool) -> PKDrawing {
-        guard white else { return d }
-        return PKDrawing(strokes: d.strokes.map { s in
-            var t = s
-            t.ink = PKInk(s.ink.inkType, color: PaperView.printColor(s.ink.color))
-            return t
-        })
+    /// Ink as vector lines: highlighters first, then pens; pressure gives each piece its width.
+    static func drawInk(_ strokes: [Stroke], in ctx: CGContext, cell: CGRect, white: Bool, auto: UIColor) {
+        let dark = UIColor(red: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1)
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        for s in strokes.filter({ $0.tool == .hl }) + strokes.filter({ $0.tool == .pen }) {
+            let n = s.points.count / 3
+            guard n >= 1 else { continue }
+            let b = s.bounds
+            guard b.minX.isFinite, CGRect(x: b.minX, y: b.minY, width: b.maxX - b.minX, height: b.maxY - b.minY)
+                .insetBy(dx: -s.width, dy: -s.width).intersects(cell) else { continue }
+            var col: UIColor = s.color == "auto" ? (white ? dark : auto) : (InkConvert.color(hex: s.color) ?? auto)
+            if white && s.color != "auto" { col = PaperView.printColor(col) }
+            func pt(_ i: Int) -> CGPoint { CGPoint(x: s.points[i * 3], y: s.points[i * 3 + 1]) }
+            if s.tool == .hl {
+                col = col.withAlphaComponent(0.4)
+            }
+            ctx.setStrokeColor(col.cgColor)
+            ctx.setFillColor(col.cgColor)
+            if n == 1 {
+                let w = CGFloat(s.tool == .hl || s.noPressure ? s.width : InkConvert.pressureWidth(s.width, s.points[2]))
+                ctx.fillEllipse(in: CGRect(x: pt(0).x - w / 2, y: pt(0).y - w / 2, width: w, height: w))
+                continue
+            }
+            if s.tool == .hl || s.noPressure || s.straight {
+                // one even line
+                ctx.setLineWidth(CGFloat(s.width))
+                ctx.beginPath()
+                ctx.move(to: pt(0))
+                for i in 1..<n { ctx.addLine(to: pt(i)) }
+                ctx.strokePath()
+                continue
+            }
+            // pressure: pieces of the same width are drawn together
+            var i = 1
+            while i < n {
+                let w = (InkConvert.pressureWidth(s.width, (s.points[(i - 1) * 3 + 2] + s.points[i * 3 + 2]) / 2) * 4).rounded() / 4
+                ctx.setLineWidth(CGFloat(w))
+                ctx.beginPath()
+                ctx.move(to: pt(i - 1))
+                ctx.addLine(to: pt(i))
+                var j = i + 1
+                while j < n {
+                    let wj = (InkConvert.pressureWidth(s.width, (s.points[(j - 1) * 3 + 2] + s.points[j * 3 + 2]) / 2) * 4).rounded() / 4
+                    if wj != w { break }
+                    ctx.addLine(to: pt(j))
+                    j += 1
+                }
+                ctx.strokePath()
+                i = j
+            }
+        }
+        ctx.restoreGState()
     }
 
     /// A file name with only letters, digits, spaces and . _ -
