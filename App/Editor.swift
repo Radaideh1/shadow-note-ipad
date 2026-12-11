@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Observation
 import ShadowCore
 
@@ -51,6 +52,19 @@ final class Editor {
     /// how long the last jump took until the page was drawn
     var pdfReadyMs = 0
     var showPages = false
+
+    /// The page title box while you type in it (placed over the title on the page).
+    struct TitleEdit: Equatable {
+        var frame: CGRect
+        var fontSize: CGFloat
+        var text: String
+        var paper: Color
+        var ink: Color
+    }
+    var titleEdit: TitleEdit?
+    /// asks the open title box to close (you started writing on the page)
+    var titleDoneRequest = 0
+    func finishTitle(_ text: String) { host?.finishTitleEdit(text) }
 
     @ObservationIgnored weak var host: PageCanvasHost?
 

@@ -76,7 +76,7 @@ struct PageCanvas: UIViewRepresentable {
 /// PencilKit canvas over the page. On top of PencilKit it adds shapes, hold-to-straighten, scribble-to-erase,
 /// the tool wheel (hold the pen still), a short ruler that lines snap to, and erase-all.
 /// Ink is saved a moment after you stop writing, when you leave the page and when the app goes to the background.
-final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate, UITextFieldDelegate {
+final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
     let canvas = PKCanvasView()
     private let paper = PaperView()
     private let ruler = RulerView()
@@ -141,7 +141,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue), NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         return g
     }()
-    private var titleField: UITextField?
     private var headTitle = ""
     private var headCreated: Double = 0
     var onTitle: ((String) -> Void)?
@@ -445,12 +444,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func updateHead() {
         guard doc != nil else { return }
         let date = headCreated > 0 ? Self.dateFormat.string(from: Date(timeIntervalSince1970: headCreated / 1000)) : ""
-        let shown = titleField == nil ? headTitle : ""
-        paper.head = PaperView.Head(title: shown.isEmpty && titleField != nil ? " " : shown, date: date, a4: titleOnA4)
+        // while the box is open the title underneath is hidden (the box shows it)
+        paper.head = PaperView.Head(title: titleEditing ? " " : headTitle, date: date, a4: titleOnA4)
     }
 
     @objc private func titleTapped(_ g: UITapGestureRecognizer) {
-        guard !reading, titleField == nil else { return }
+        guard !reading, !titleEditing else { return }
         let z = max(canvas.zoomScale, 0.01)
         let loc = g.location(in: canvas)
         let p = CGPoint(x: loc.x / z, y: loc.y / z)
@@ -471,75 +470,52 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     private func beginTitleEdit() {
-        let f = UITextField()
-        f.text = headTitle
-        f.placeholder = "Untitled page"
-        f.delegate = self
-        f.returnKeyType = .done
-        f.autocorrectionType = .no
-        f.clearButtonMode = .whileEditing
-        f.textAlignment = .natural
         let paperColour = doc?.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
-        f.backgroundColor = paperColour
-        f.textColor = paperColour.lightness > 0.5 ? UIColor(rgb: 0x1d1d1f) : UIColor(rgb: 0xeeeef0)
-        f.tintColor = UIColor(Theme.accent)
-        f.accessibilityLabel = "Page title"
-        f.accessibilityIdentifier = "pageTitle"
-        addSubview(f)
-        titleField = f
-        // while typing, the field is what VoiceOver and tests see
-        isAccessibilityElement = false
-        accessibilityElements = [f]
+        titleEditing = true
+        editor?.titleEdit = Editor.TitleEdit(frame: titleFrame(), fontSize: 28 * canvas.zoomScale, text: headTitle,
+                                             paper: Color(uiColor: paperColour),
+                                             ink: paperColour.lightness > 0.5 ? Color(rgb: 0x1d1d1f) : Color(rgb: 0xeeeef0))
         updateHead()
-        layoutTitleField()
-        titleEditStarted = Date()
-        // a moment later, so the tap that opened it has finished
-        DispatchQueue.main.async { [weak f] in
-            let ok = f?.becomeFirstResponder() ?? false
-            NSLog("SNTitle: editing started, keyboard %d", ok ? 1 : 0)
-        }
+        NSLog("SNTitle: editing started")
     }
 
-    private var titleEditStarted = Date.distantPast
-    private var titleReturnPressed = false
+    private var titleEditing = false
 
-    func textFieldShouldEndEditing(_ textField: UITextField) -> Bool {
-        // something else taking the focus right after opening does not close the title
-        if !titleReturnPressed && Date().timeIntervalSince(titleEditStarted) < 0.6 {
-            NSLog("SNTitle: kept open (focus was taken right away)")
-            return false
-        }
-        return true
-    }
-
-    private func layoutTitleField() {
-        guard let f = titleField else { return }
+    /// Where the title box goes on screen (this view's coordinates).
+    private func titleFrame() -> CGRect {
         let z = canvas.zoomScale
         let r = PaperView.titleRect(a4: titleOnA4)
         let o = canvas.contentOffset
-        f.frame = CGRect(x: r.minX * z - o.x, y: r.minY * z - o.y, width: r.width * z, height: 40 * z)
-        f.font = .systemFont(ofSize: max(10, 28 * z), weight: .medium)
+        return CGRect(x: r.minX * z - o.x, y: r.minY * z - o.y, width: r.width * z, height: 40 * z)
     }
 
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        titleReturnPressed = true
-        textField.resignFirstResponder()
-        return true
+    /// Keep the title box over the title while scrolling and zooming.
+    private func layoutTitleField() {
+        guard titleEditing, var t = editor?.titleEdit else { return }
+        let f = titleFrame()
+        guard f != t.frame else { return }
+        t.frame = f
+        t.fontSize = 28 * canvas.zoomScale
+        editor?.titleEdit = t
     }
 
-    func textFieldDidEndEditing(_ textField: UITextField) {
-        let new = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The title box closed (return, or tapping elsewhere).
+    func finishTitleEdit(_ text: String) {
+        guard titleEditing else { return }
+        titleEditing = false
+        editor?.titleEdit = nil
+        let new = text.trimmingCharacters(in: .whitespacesAndNewlines)
         NSLog("SNTitle: editing ended")
-        titleReturnPressed = false
-        textField.removeFromSuperview()
-        titleField = nil
-        accessibilityElements = nil
-        isAccessibilityElement = true
         if new != headTitle {
             headTitle = new
             onTitle?(new)
         }
         updateHead()
+    }
+
+    /// Starting to write on the page closes the title box.
+    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+        if titleEditing { editor?.titleDoneRequest += 1 }
     }
 
     // MARK: highlighter layer
