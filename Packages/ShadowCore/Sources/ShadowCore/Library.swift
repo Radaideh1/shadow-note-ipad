@@ -75,9 +75,16 @@ public final class Library: @unchecked Sendable {
         let last = children(of: parentId).last?.order ?? 0
         let it = Item(type: type, parentId: parentId, title: title, order: last + 1, device: device)
         try saveLocal(it)
-        if type == .page { try saveLocal(Doc(id: it.id, device: device)) }
+        if type == .page {
+            var d = Doc(id: it.id, device: device)
+            if let p = defaultPaper { d.raw["paper"] = .object(p) }
+            try saveLocal(d)
+        }
         return it
     }
+
+    /// The paper new pages start with ("Always create pages like this"); nil = the standard paper.
+    public var defaultPaper: [String: JSON]?
 
     /// Save a change made on this iPad.
     public func update(_ item: Item) throws {

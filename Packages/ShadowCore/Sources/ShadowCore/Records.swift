@@ -44,6 +44,7 @@ public struct Item: Identifiable, Equatable, Sendable {
     public var type: ItemType? { raw["type"]?.string.flatMap(ItemType.init(rawValue:)) }
     public var isPDF: Bool { raw["kind"]?.string == "pdf" }
     public var updatedAt: Double { raw["updatedAt"]?.double ?? 0 }
+    public var createdAt: Double { raw["createdAt"]?.double ?? updatedAt }
     public var dev: String { raw["dev"]?.string ?? "" }
 
     public var parentId: String? {

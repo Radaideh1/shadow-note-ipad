@@ -158,11 +158,9 @@ struct PenEditor: View {
                 }
 
                 HStack {
-                    Button { editor.movePen(pen.id, by: -1) } label: { Image(systemName: "arrow.left") }
-                        .accessibilityLabel("Move left")
-                    Button { editor.movePen(pen.id, by: 1) } label: { Image(systemName: "arrow.right") }
-                        .accessibilityLabel("Move right")
-                    Text("The first 6 are in the wheel").font(.caption).foregroundStyle(Theme.mute)
+                    Text("Hold a pen in the toolbar and drag it to move it. The first 6 are in the wheel.")
+                        .font(.caption).foregroundStyle(Theme.mute)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button(role: .destructive) {
                         editor.deletePen(pen.id)
@@ -187,5 +185,185 @@ struct PenEditor: View {
             return String([digits[n / 16], digits[n % 16]])
         }
         return "#" + two(r) + two(g) + two(b)
+    }
+}
+
+
+// MARK: - paper
+
+/// Tap Rule lines: line and grid styles as small pictures, line colour, margin, A4 guides, and a default for new pages.
+struct RulesPopover: View {
+    @Environment(Editor.self) private var editor
+    @Environment(LibraryModel.self) private var model
+    @State private var savedDefault = false
+
+    private let lines = ["none", "lines-narrow", "lines-college", "lines-standard", "lines-wide"]
+    private let grids = ["grid-small", "grid-medium", "grid-large", "dots"]
+    private let colours = ["blue", "gray", "green", "red", "purple"]
+    private let names = ["none": "No lines", "lines-narrow": "Narrow lines", "lines-college": "College lines", "lines-standard": "Standard lines",
+                         "lines-wide": "Wide lines", "grid-small": "Small grid", "grid-medium": "Medium grid", "grid-large": "Large grid", "dots": "Dot grid"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            label("Rule lines")
+            HStack(spacing: 8) { ForEach(lines, id: \.self) { thumb($0) } }
+            label("Grid lines")
+            HStack(spacing: 8) { ForEach(grids, id: \.self) { thumb($0) } }
+            label("Line colour")
+            HStack(spacing: 12) {
+                ForEach(colours, id: \.self) { c in
+                    let (r, g, b, _) = Paper.ruleColor(c)
+                    Button { editor.setPaper("color", .string(c)) } label: {
+                        Circle().fill(Color(red: r, green: g, blue: b)).frame(width: 34, height: 34)
+                            .overlay(Circle().stroke(Theme.ink, lineWidth: editor.ruleColor == c ? 2.5 : 0).padding(-4))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(c.capitalized + " lines")
+                }
+            }
+            .padding(.vertical, 2)
+            Divider().overlay(Theme.line)
+            Toggle("Red margin line", isOn: Binding(get: { editor.margin }, set: { editor.setPaper("margin", .bool($0)) }))
+            Divider().overlay(Theme.line)
+            Toggle("A4 guides", isOn: Binding(get: { editor.a4 }, set: { editor.setPaper("a4", .bool($0)) }))
+            Divider().overlay(Theme.line)
+            Button {
+                model.setDefaultPaper(editor.paper)
+                withAnimation { savedDefault = true }
+            } label: {
+                Label(savedDefault ? "New pages will start like this" : "Always create pages like this",
+                      systemImage: savedDefault ? "checkmark" : "doc")
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 4)
+        }
+        .padding(16)
+        .frame(width: 340)
+        .tint(Theme.accent)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func label(_ t: String) -> some View {
+        Text(t).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
+    }
+
+    private func thumb(_ key: String) -> some View {
+        let on = editor.rule == key
+        return Button { editor.setPaper("rule", .string(key)) } label: {
+            RuleThumb(rule: key, colour: editor.ruleColor, margin: editor.margin,
+                      paper: editor.pageColor.flatMap(Color.init(hex:)) ?? Color(uiColor: PageTheme.paper))
+                .frame(width: 56, height: 56)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? Theme.accent : Theme.line, lineWidth: on ? 2.5 : 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(names[key] ?? key)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A small picture of a paper style, like the web app's.
+struct RuleThumb: View {
+    let rule: String
+    let colour: String
+    let margin: Bool
+    let paper: Color
+
+    var body: some View {
+        let r = Paper.rule(rule)
+        let (cr, cg, cb, _) = Paper.ruleColor(colour)
+        let line = Color(red: cr, green: cg, blue: cb).opacity(0.85)
+        ZStack {
+            RoundedRectangle(cornerRadius: 8).fill(paper)
+            if r.kind == .none {
+                Text("None").font(.system(size: 12)).foregroundStyle(Theme.mute)
+            } else {
+                Canvas { ctx, size in
+                    let sp = max(4, CGFloat(r.spacing) / 3.2)
+                    switch r.kind {
+                    case .lines:
+                        var y = sp * 1.6
+                        while y < size.height - 2 {
+                            ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.8)), with: .color(line))
+                            y += sp
+                        }
+                        if margin { ctx.fill(Path(CGRect(x: 14, y: 0, width: 1.4, height: size.height)), with: .color(Color(red: 0.92, green: 0.3, blue: 0.3))) }
+                    case .grid:
+                        var v = sp
+                        while v < max(size.width, size.height) {
+                            ctx.fill(Path(CGRect(x: 0, y: v, width: size.width, height: 0.7)), with: .color(line))
+                            ctx.fill(Path(CGRect(x: v, y: 0, width: 0.7, height: size.height)), with: .color(line))
+                            v += sp
+                        }
+                    case .dots:
+                        var y = sp / 1.5
+                        while y < size.height {
+                            var x = sp / 1.5
+                            while x < size.width { ctx.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)), with: .color(line)); x += sp / 1.5 }
+                            y += sp / 1.5
+                        }
+                    default: break
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+}
+
+/// Tap Page colour: dark and light page colours like the web app, no colour, or any colour.
+struct PageColourPopover: View {
+    @Environment(Editor.self) private var editor
+
+    static let dark = ["#0f1b2d", "#0d1f1f", "#12241a", "#2a0f10", "#141a33", "#10191c", "#172416", "#2e1214",
+                       "#1b1c38", "#14161f", "#1f2414", "#2a1a17", "#251634", "#2f1028", "#241f12", "#261a10"]
+    static let light = ["#ffffff", "#fdf6e3", "#fff4e6", "#fdecef", "#f1f8e9", "#e8f5f3", "#e8f0fe", "#f3e8fd",
+                        "#fffde7", "#eceff1", "#f5f5f5", "#fbe9e7"]
+
+    var body: some View {
+        let lightLook = ThemeStore.shared.mode == .light
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Page colour").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
+            grid(lightLook ? Self.light : Self.dark)
+            Text("More").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
+            grid(lightLook ? Self.dark : Self.light)
+            Divider().overlay(Theme.line)
+            Button { editor.setPaper("bg", .null) } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6).stroke(Theme.line, lineWidth: 1.5).frame(width: 28, height: 28)
+                        Rectangle().fill(Color.red).frame(width: 34, height: 2).rotationEffect(.degrees(-45))
+                    }
+                    .frame(width: 28, height: 28).clipped()
+                    Text("No colour")
+                    Spacer()
+                    if editor.pageColor == nil { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("No colour")
+            ColorPicker(selection: Binding(get: { editor.pageColor.flatMap(Color.init(hex:)) ?? Color(uiColor: PageTheme.paper) },
+                                           set: { editor.setPaper("bg", .string($0.hexString)) }), supportsOpacity: false) {
+                Label("More colours…", systemImage: "paintpalette")
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func grid(_ colours: [String]) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(34), spacing: 8), count: 8), alignment: .leading, spacing: 8) {
+            ForEach(colours, id: \.self) { c in
+                let on = editor.pageColor?.lowercased() == c
+                Button { editor.setPaper("bg", .string(c)) } label: {
+                    RoundedRectangle(cornerRadius: 6).fill(Color(hex: c) ?? .gray)
+                        .frame(width: 34, height: 34)
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(on ? Theme.accent : Theme.line, lineWidth: on ? 2.5 : 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Page colour " + c)
+            }
+        }
     }
 }

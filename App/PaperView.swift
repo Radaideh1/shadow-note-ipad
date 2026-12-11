@@ -22,6 +22,71 @@ final class PaperView: UIView {
     private var printStyle: PrintStyle?
     /// text is dark on light pages
     private var lightPage = false
+    private var zoomScale: CGFloat = 1
+
+    /// The page title and date at the top of the page (like the web app).
+    struct Head: Equatable {
+        var title: String
+        var date: String
+        /// shown on PDF pages too; moved in when the A4 guides are on
+        var a4: Bool
+    }
+    var head: Head? { didSet { if head != oldValue { layoutHead() } } }
+    private var headViews: [UIView] = []
+
+    /// Where the title sits on the board (page units), and the part you tap to edit it.
+    static func titleRect(a4: Bool) -> CGRect { a4 ? CGRect(x: 104, y: 56, width: 560, height: 44) : CGRect(x: 64, y: 22, width: 560, height: 44) }
+
+    /// Highlighters: drawn solid into this layer, which is then made see-through once — so where highlights
+    /// overlap they do not get darker, and the writing (text above, ink on top) stays clear.
+    let highlights: CALayer = {
+        let l = CALayer()
+        l.opacity = 0.34
+        l.allowsGroupOpacity = true
+        l.actions = ["sublayers": NSNull(), "contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        return l
+    }()
+    private let highlightPreview: CAShapeLayer = {
+        let l = CAShapeLayer()
+        l.fillColor = nil
+        l.lineCap = .round
+        l.lineJoin = .round
+        l.actions = ["path": NSNull(), "strokeColor": NSNull(), "lineWidth": NSNull(), "hidden": NSNull()]
+        return l
+    }()
+
+    struct HighlightStroke {
+        let path: CGPath
+        let color: UIColor
+        let width: CGFloat
+        /// the part left after the point eraser (nil = all of it)
+        let mask: CGPath?
+    }
+
+    func setHighlights(_ strokes: [HighlightStroke]) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        highlights.sublayers?.filter { $0 !== highlightPreview }.forEach { $0.removeFromSuperlayer() }
+        for h in strokes {
+            let l = CAShapeLayer()
+            l.path = h.path
+            l.fillColor = nil
+            l.strokeColor = h.color.withAlphaComponent(1).cgColor
+            l.lineWidth = h.width
+            l.lineCap = .round
+            l.lineJoin = .round
+            if let m = h.mask { let ml = CAShapeLayer(); ml.path = m; l.mask = ml }
+            if highlightPreview.superlayer === highlights { highlights.insertSublayer(l, below: highlightPreview) } else { highlights.addSublayer(l) }
+        }
+        CATransaction.commit()
+    }
+
+    /// The highlighter stroke you are drawing right now (nil hides it).
+    func previewHighlight(_ path: CGPath?, color: UIColor, width: CGFloat) {
+        if highlightPreview.superlayer !== highlights { highlights.addSublayer(highlightPreview) }
+        highlightPreview.path = path
+        highlightPreview.strokeColor = color.withAlphaComponent(1).cgColor
+        highlightPreview.lineWidth = width
+    }
 
     func build(doc: Doc, geometry g: PageGeometry, store: FileStore, print: PrintStyle? = nil) {
         printStyle = print
@@ -51,11 +116,39 @@ final class PaperView: UIView {
         }
         addPDFPages(g, store: store)
         addImages(doc)
+        highlights.frame = bounds
+        layer.addSublayer(highlights)
         addText(doc)
+        layoutHead()
+    }
+
+    private func layoutHead() {
+        headViews.forEach { $0.removeFromSuperview() }
+        headViews.removeAll()
+        labels.removeAll { l in !subviews.contains(l) }
+        guard let h = head, printStyle == nil else { return }
+        let r = Self.titleRect(a4: h.a4)
+        let ink: UIColor = lightPage ? UIColor(rgb: 0x1d1d1f) : UIColor(rgb: 0xeeeef0)
+        let mute: UIColor = lightPage ? UIColor(rgb: 0x6e6e73) : UIColor(rgb: 0x8e8e94)
+        let t = UILabel(frame: CGRect(x: r.minX, y: r.minY, width: r.width, height: 38))
+        t.font = .systemFont(ofSize: 28, weight: .medium)
+        t.text = h.title.isEmpty ? "Untitled page" : h.title
+        t.textColor = h.title.isEmpty ? mute.withAlphaComponent(0.7) : ink
+        t.textAlignment = .natural
+        t.lineBreakMode = .byTruncatingTail
+        let line = UIView(frame: CGRect(x: r.minX, y: r.minY + 44, width: r.width, height: 1.5))
+        line.backgroundColor = lightPage ? UIColor.black.withAlphaComponent(0.14) : UIColor.white.withAlphaComponent(0.16)
+        let d = UILabel(frame: CGRect(x: r.minX, y: r.minY + 52, width: r.width, height: 18))
+        d.font = .systemFont(ofSize: 13)
+        d.textColor = mute
+        d.text = h.date
+        for v in [t, line, d] { v.isUserInteractionEnabled = false; addSubview(v); headViews.append(v) }
+        for l in [t, d] { labels.append(l); l.contentScaleFactor = min(max(zoomScale, 1), 4) * UIScreen.main.scale }
     }
 
     /// Re-render text sharply after zooming.
     func setZoom(_ z: CGFloat) {
+        zoomScale = z
         let s = min(max(z, 1), 4) * UIScreen.main.scale
         for l in labels where l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
         for t in guideTexts { t.contentsScale = s }

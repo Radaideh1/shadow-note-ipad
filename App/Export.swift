@@ -93,24 +93,35 @@ enum PageExporter {
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
-        for s in strokes.filter({ $0.tool == .hl }) + strokes.filter({ $0.tool == .pen }) {
+        // highlighters: drawn solid into one see-through layer, so overlaps do not get darker (like on screen)
+        let hls = strokes.filter { $0.tool == .hl }
+        if !hls.isEmpty {
+            ctx.setAlpha(0.34)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.setAlpha(1)
+            for s in hls { drawOne(s) }
+            ctx.endTransparencyLayer()
+            ctx.setAlpha(1)
+        }
+        for s in strokes where s.tool == .pen { drawOne(s) }
+        ctx.restoreGState()
+
+        func drawOne(_ s: Stroke) {
             let n = s.points.count / 3
-            guard n >= 1 else { continue }
+            guard n >= 1 else { return }
             let b = s.bounds
             guard b.minX.isFinite, CGRect(x: b.minX, y: b.minY, width: b.maxX - b.minX, height: b.maxY - b.minY)
-                .insetBy(dx: -s.width, dy: -s.width).intersects(cell) else { continue }
+                .insetBy(dx: -s.width, dy: -s.width).intersects(cell) else { return }
             var col: UIColor = s.color == "auto" ? (white ? dark : auto) : (InkConvert.color(hex: s.color) ?? auto)
             if white && s.color != "auto" { col = PaperView.printColor(col) }
             func pt(_ i: Int) -> CGPoint { CGPoint(x: s.points[i * 3], y: s.points[i * 3 + 1]) }
-            if s.tool == .hl {
-                col = col.withAlphaComponent(0.4)
-            }
+
             ctx.setStrokeColor(col.cgColor)
             ctx.setFillColor(col.cgColor)
             if n == 1 {
                 let w = CGFloat(s.tool == .hl || s.noPressure ? s.width : InkConvert.pressureWidth(s.width, s.points[2]))
                 ctx.fillEllipse(in: CGRect(x: pt(0).x - w / 2, y: pt(0).y - w / 2, width: w, height: w))
-                continue
+                return
             }
             if s.tool == .hl || s.noPressure || s.straight {
                 // one even line
@@ -119,7 +130,7 @@ enum PageExporter {
                 ctx.move(to: pt(0))
                 for i in 1..<n { ctx.addLine(to: pt(i)) }
                 ctx.strokePath()
-                continue
+                return
             }
             // pressure: pieces of the same width are drawn together
             var i = 1
@@ -140,7 +151,6 @@ enum PageExporter {
                 i = j
             }
         }
-        ctx.restoreGState()
     }
 
     /// A file name with only letters, digits, spaces and . _ -

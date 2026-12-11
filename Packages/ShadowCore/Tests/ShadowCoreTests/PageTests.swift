@@ -83,6 +83,26 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(loaded.drawing.strokes.last?.ink.inkType, .pen)
     }
 
+    func testHighlightersAreHiddenInPencilKitButKeepTheirColour() {
+        let loaded = InkConvert.drawing(from: [web(##"{"id":"h","t":"hl","c":"#ffe14d","w":18,"p":[0,0,0.5,90,0,0.5]}"##)], auto: auto)
+        var a: CGFloat = 0, r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        #if canImport(UIKit)
+        loaded.drawing.strokes[0].ink.color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #else
+        loaded.drawing.strokes[0].ink.color.usingColorSpace(.sRGB)!.getRed(&r, green: &g, blue: &b, alpha: &a)
+        #endif
+        XCTAssertLessThan(a, 0.05, "PencilKit keeps it almost invisible; the app draws it as one layer")
+        XCTAssertEqual(InkConvert.hex(loaded.drawing.strokes[0].ink.color), "#ffe14d")
+        // a new highlighter stroke drawn with the hidden colour is saved with its real colour
+        let fresh = PKStroke(ink: PKInk(.marker, color: InkConvert.color(hex: "#7dff9a")!.withAlphaComponent(InkConvert.hiddenHighlightAlpha)),
+                             path: PKStrokePath(controlPoints: [PKStrokePoint(location: CGPoint(x: 0, y: 0), timeOffset: 0, size: CGSize(width: 18, height: 18), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2),
+                                                                PKStrokePoint(location: CGPoint(x: 80, y: 0), timeOffset: 0.1, size: CGSize(width: 18, height: 18), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)],
+                                                creationDate: Date()))
+        let saved = InkConvert.strokes(from: PKDrawing(strokes: [fresh]), originals: [:], auto: auto).strokes
+        XCTAssertEqual(saved.first?.tool, .hl)
+        XCTAssertEqual(saved.first?.color, "#7dff9a")
+    }
+
     func testANewPencilStrokeIsSaved() {
         var pts: [PKStrokePoint] = []
         for i in 0..<20 {

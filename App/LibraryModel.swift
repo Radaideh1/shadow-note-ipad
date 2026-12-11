@@ -33,6 +33,9 @@ final class LibraryModel {
                               : try FileStore.defaultRoot()
             let lib = Library(store: try FileStore(root: root))
             PDFCache.configure(store: lib.store, uiTest: uiTest)
+            if !uiTest, let data = UserDefaults.standard.data(forKey: "paper.default"), let p = try? JSON.parse(data).object {
+                lib.defaultPaper = p
+            }
             if uiTest { Self.seed(lib); HangWatch.start() }
             library = lib
             let engine = SyncEngine(library: lib)
@@ -80,6 +83,12 @@ final class LibraryModel {
                 _ = try? lib.addPDFPage(under: sec.id, name: "Test PDF", fileId: id, pages: info.pages)
             }
         }
+    }
+
+    /// "Always create pages like this": new pages start with this paper.
+    func setDefaultPaper(_ paper: [String: JSON]) {
+        library?.defaultPaper = paper
+        if let data = try? JSON.object(paper).data() { UserDefaults.standard.set(data, forKey: "paper.default") }
     }
 
     // MARK: PDFs

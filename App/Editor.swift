@@ -132,6 +132,16 @@ final class Editor {
         savePens()
     }
 
+    /// Put a pen just before another one (dragging in the toolbar).
+    func movePen(_ id: String, before target: String) {
+        guard let from = pens.firstIndex(where: { $0.id == id }) else { return }
+        let p = pens.remove(at: from)
+        let to = pens.firstIndex(where: { $0.id == target }) ?? pens.count
+        // dropping on a pen further right puts it after that pen
+        pens.insert(p, at: from <= to ? min(to + 1, pens.count) : to)
+        savePens()
+    }
+
     func resetPens() {
         pens = PenDef.defaults
         savePens()

@@ -31,6 +31,17 @@ final class SmokeTests: XCTestCase {
         expectation(for: NSPredicate(format: "value == %@", "2 strokes"), evaluatedWith: canvas)
         waitForExpectations(timeout: 10)
 
+        // the page title at the top of the page: tap it and type, like the web app
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 150, dy: 40)).tap()
+        let titleField = app.textFields["Page title"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 10), "tapping the title area opens the title for typing")
+        titleField.typeText("Lecture 1\n")
+        XCTAssertTrue(app.staticTexts["Lecture 1"].waitForExistence(timeout: 10), "the new title shows in the pages list")
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "value == %@", "2 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        Self.shot(app, "title")
+
         // let a finger draw (the simulator has no Apple Pencil) and write a line
         let finger = app.buttons["Finger draws"]
         XCTAssertTrue(finger.waitForExistence(timeout: 5), "the Draw tab should be open")
@@ -100,6 +111,21 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(wheelPick.exists, "the wheel closes after picking")
         sleep(1)
         XCTAssertEqual(canvas.value as? String, "2 strokes", "opening the wheel leaves no dot")
+
+        // a highlighter stroke: kept (and undoable) like any stroke, drawn in the highlight layer
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.62))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.62)))
+        expectation(for: NSPredicate(format: "value == %@", "3 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.64)))
+        expectation(for: NSPredicate(format: "value == %@", "4 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        Self.shot(app, "highlighter")
+        app.buttons["Undo"].firstMatch.tap()
+        app.buttons["Undo"].firstMatch.tap()
+        expectation(for: NSPredicate(format: "value == %@", "2 strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
         app.buttons["Pen 1"].tap()
 
         // the View tab changes the paper and the ink stays
@@ -109,6 +135,28 @@ final class SmokeTests: XCTestCase {
         guides.tap()
         app.buttons["Zoom out"].tap()
         sleep(2)
+        XCTAssertEqual(canvas.value as? String, "2 strokes")
+
+        // rule lines and page colour, like the web app's
+        app.buttons["Rule lines"].tap()
+        let smallGrid = app.buttons["Small grid"]
+        XCTAssertTrue(smallGrid.waitForExistence(timeout: 5), "the rule lines window shows the styles")
+        smallGrid.tap()
+        app.buttons["Green lines"].tap()
+        Self.shot(app, "rule-lines")
+        let makeDefault = app.buttons["Always create pages like this"]
+        XCTAssertTrue(makeDefault.exists)
+        makeDefault.tap()
+        XCTAssertTrue(app.buttons["New pages will start like this"].waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.85)).tap()
+        app.buttons["Page colour"].tap()
+        let navy = app.buttons["Page colour #0f1b2d"]
+        XCTAssertTrue(navy.waitForExistence(timeout: 5), "the page colour window shows the colours")
+        navy.tap()
+        Self.shot(app, "page-colour")
+        app.buttons["No colour"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.85)).tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
         XCTAssertEqual(canvas.value as? String, "2 strokes")
 
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -154,7 +202,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Test book"].exists)
         Self.shot(app, "panes-all")
         // picking a page steps the columns aside so the page is free to write on
-        app.staticTexts["Test page"].tap()
+        app.staticTexts["Lecture 1"].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         look("Dark")
     }

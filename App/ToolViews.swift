@@ -103,6 +103,27 @@ final class RulerView: UIView {
         center = CGPoint(x: center.x + t.x, y: center.y + t.y)
     }
 
+    /// The round handle at the right end: drag it with one finger to turn the ruler around its middle.
+    private var handleCenter: CGPoint { CGPoint(x: bounds.width - 30, y: bounds.height / 2) }
+
+    func isOnHandle(_ p: CGPoint, in view: UIView) -> Bool {
+        guard !isHidden else { return false }
+        let q = convert(p, from: view)
+        return hypot(q.x - handleCenter.x, q.y - handleCenter.y) < 30
+    }
+
+    /// Point the ruler at `p` (the finger on the handle), turning around the ruler's middle.
+    func aim(at p: CGPoint, in view: UIView, ended: Bool) {
+        let c = view.convert(center, from: superview)
+        var a = atan2(p.y - c.y, p.x - c.x)
+        // gentle pull to 0°, 45°, 90°…
+        let deg = a * 180 / .pi, near = (deg / 45).rounded() * 45
+        if abs(deg - near) < (ended ? 3 : 1.5) { a = near * .pi / 180 }
+        angle = a
+        transform = CGAffineTransform(rotationAngle: angle)
+        updateLabel()
+    }
+
     func turn(by r: CGFloat, ended: Bool) {
         angle += r
         if ended {
@@ -167,7 +188,60 @@ final class RulerView: UIView {
             i += 1
             x += mm
         }
+        // the turning handle
+        let hc = handleCenter
+        let ring = UIBezierPath(ovalIn: CGRect(x: hc.x - 17, y: hc.y - 17, width: 34, height: 34))
+        UIColor(Theme.accent).setFill()
+        ring.fill()
+        if let sym = UIImage(systemName: "arrow.triangle.2.circlepath", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))?
+            .withTintColor(UIColor(Theme.onAccent), renderingMode: .alwaysOriginal) {
+            sym.draw(in: CGRect(x: hc.x - sym.size.width / 2, y: hc.y - sym.size.height / 2, width: sym.size.width, height: sym.size.height))
+        }
     }
+}
+
+// MARK: - live highlighter
+
+/// Watches the pen while a highlighter stroke is drawn and reports its points, so the app can show it at once
+/// in the highlight layer. It never takes the touch, so PencilKit draws the stroke as usual.
+final class InkPreviewRecognizer: UIGestureRecognizer {
+    /// points in the view's coordinates, and whether the stroke has ended
+    var onPoints: (([CGPoint], Bool) -> Void)?
+    private var pts: [CGPoint] = []
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        cancelsTouchesInView = false
+    }
+
+    convenience init() { self.init(target: nil, action: nil) }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let t = touches.first, (event.allTouches?.count ?? 1) == 1 else { finish(); return }
+        pts = [t.location(in: view)]
+        onPoints?(pts, false)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let t = touches.first, !pts.isEmpty else { return }
+        for c in event.coalescedTouches(for: t) ?? [t] { pts.append(c.location(in: view)) }
+        onPoints?(pts, false)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish() }
+
+    private func finish() {
+        if !pts.isEmpty { onPoints?(pts, true) }
+        pts = []
+        if state == .possible { state = .failed }
+    }
+
+    override func reset() { pts = [] }
+    override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }
 
 // MARK: - tool wheel

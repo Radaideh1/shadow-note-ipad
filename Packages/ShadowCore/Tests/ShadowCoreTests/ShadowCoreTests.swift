@@ -152,4 +152,20 @@ final class ShadowCoreTests: XCTestCase {
         try again.update(gone)
         XCTAssertEqual(again.children(of: sec.id).map(\.title), ["Flip-flops (PC)"])
     }
+
+    func testNewPagesUseTheChosenPaper() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("paper-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lib = Library(store: try FileStore(root: dir))
+        let bag = try lib.add(.bag, under: nil, title: "B"), book = try lib.add(.book, under: bag.id, title: "K")
+        let sec = try lib.add(.section, under: book.id, title: "S")
+        let plain = try lib.add(.page, under: sec.id, title: "")
+        XCTAssertEqual(lib.doc(plain.id)?.paper["rule"]?.string, "lines-college")
+        lib.defaultPaper = ["rule": "grid-small", "color": "green", "a4": true, "orient": "p", "margin": false, "bg": "#0f1b2d"]
+        let p = try lib.add(.page, under: sec.id, title: "")
+        let paper = try XCTUnwrap(lib.doc(p.id)?.paper)
+        XCTAssertEqual(paper["rule"]?.string, "grid-small")
+        XCTAssertEqual(paper["bg"]?.string, "#0f1b2d")
+        XCTAssertGreaterThan(p.createdAt, 0)
+    }
 }

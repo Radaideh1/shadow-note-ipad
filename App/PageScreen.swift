@@ -13,7 +13,8 @@ struct PageScreen: View {
                        setup: ToolSetup(tool: editor.tool, pen: editor.currentPen, pointEraser: editor.pointEraser,
                                         scribble: editor.scribble, shape: editor.shape),
                        fingerDraws: editor.fingerDraws, ruler: editor.ruler, reading: editor.reading,
-                       revision: model.revision, editor: editor, onSaved: { model.didSaveLocally() })
+                       revision: model.revision, editor: editor, onSaved: { model.didSaveLocally() },
+                       title: page.title, created: page.createdAt, onTitle: { model.rename(page.id, to: $0) })
                 .ignoresSafeArea(edges: .bottom)
                 .overlay(alignment: .trailing) {
                     if editor.showPages && !editor.pdfPages.isEmpty {

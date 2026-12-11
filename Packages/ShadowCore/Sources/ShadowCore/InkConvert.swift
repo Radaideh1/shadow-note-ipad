@@ -63,10 +63,15 @@ public enum InkConvert {
     }
 
     /// One saved stroke as a PencilKit stroke.
+    /// Highlighters are kept in PencilKit almost invisible (so erasing, lasso and undo work on them) and drawn
+    /// by the app as one even layer under the writing; the colour's red, green and blue are what is saved.
+    public static let hiddenHighlightAlpha: CGFloat = 0.01
+
     public static func pkStroke(_ s: Stroke, auto: InkColor) -> PKStroke? {
         let n = s.points.count / 3
         guard n >= 1 else { return nil }
-        let inkColor: InkColor = s.color == "auto" ? auto : (InkConvert.color(hex: s.color) ?? auto)
+        var inkColor: InkColor = s.color == "auto" ? auto : (InkConvert.color(hex: s.color) ?? auto)
+        if s.tool == .hl { inkColor = inkColor.withAlphaComponent(hiddenHighlightAlpha) }
         let type: PKInk.InkType = s.tool == .hl ? .marker : .pen
         let even = s.tool == .hl || s.noPressure || s.straight
         var pts: [PKStrokePoint] = []

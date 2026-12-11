@@ -37,6 +37,9 @@ struct PageCanvas: UIViewRepresentable {
     let revision: Int
     let editor: Editor
     let onSaved: () -> Void
+    let title: String
+    let created: Double
+    let onTitle: (String) -> Void
 
     func makeUIView(context: Context) -> PageCanvasHost {
         let h = PageCanvasHost(frame: .zero)
@@ -49,6 +52,8 @@ struct PageCanvas: UIViewRepresentable {
         h.editor = editor
         editor.host = h
         h.onSaved = onSaved
+        h.onTitle = onTitle
+        h.setHead(title: title, created: created)
         h.apply(setup)
         h.setFingerDraws(fingerDraws)
         h.setReading(reading)
@@ -71,7 +76,7 @@ struct PageCanvas: UIViewRepresentable {
 /// PencilKit canvas over the page. On top of PencilKit it adds shapes, hold-to-straighten, scribble-to-erase,
 /// the tool wheel (hold the pen still), a short ruler that lines snap to, and erase-all.
 /// Ink is saved a moment after you stop writing, when you leave the page and when the app goes to the background.
-final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
+final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate, UITextFieldDelegate {
     let canvas = PKCanvasView()
     private let paper = PaperView()
     private let ruler = RulerView()
@@ -123,6 +128,27 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         g.delegate = self
         return g
     }()
+    private lazy var hlPreview: InkPreviewRecognizer = {
+        let g = InkPreviewRecognizer()
+        g.delegate = self
+        g.onPoints = { [weak self] pts, ended in self?.highlightMoved(pts, ended: ended) }
+        return g
+    }()
+    private lazy var titleTap: UITapGestureRecognizer = {
+        let g = UITapGestureRecognizer(target: self, action: #selector(titleTapped(_:)))
+        g.cancelsTouchesInView = false
+        g.delegate = self
+        g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue), NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        return g
+    }()
+    private var titleField: UITextField?
+    private var headTitle = ""
+    private var headCreated: Double = 0
+    var onTitle: ((String) -> Void)?
+    private var highlightSignature = ""
+    private var previewRound = 0
+    private var lastStrokeAt = Date.distantPast
+    private var rotatingRuler = false
     private var shapeStart: CGPoint?
     private var scrollBeforeShapes: (types: [NSNumber], touches: Int)?
     private var shapePreview: CAShapeLayer?
@@ -159,6 +185,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.pdf.onChange = { [weak self] in self?.updatePDFStatus() }
 
         canvas.addGestureRecognizer(wheelPress)
+        canvas.addGestureRecognizer(hlPreview)
+        canvas.addGestureRecognizer(titleTap)
         canvas.addGestureRecognizer(shapePan)
         shapePan.isEnabled = false
         updateTouchTypes()
@@ -184,6 +212,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc private func appWillResign() { saveNow() }
+
+    /// Undo goes back up to 200 steps on the open page (and starts again on each page), so it can't grow forever.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        canvas.undoManager?.levelsOfUndo = 200
+    }
 
     // MARK: loading
 
@@ -217,6 +251,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         auto = Self.autoInk(for: d.paper)
         paper.build(doc: d, geometry: g, store: library.store)
         editor?.paper = d.paper
+        updateHead()
         pdfShown(reset: true)
 
         setDrawingQuietly(InkConvert.drawing(from: d.strokes, auto: auto))
@@ -235,6 +270,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         lastDrawing = loaded.drawing
         DispatchQueue.main.async { [weak self] in self?.loading = false }
         if let s = setup { setup = nil; apply(s) }
+        refreshHighlights(force: true)
     }
 
     static func autoInk(for paper: [String: JSON]) -> UIColor {
@@ -387,6 +423,148 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         saveNow()
     }
 
+    // MARK: page title
+
+    /// The title and date at the top of the page (like the web app). Tap it to type; Scribble works there too.
+    func setHead(title: String, created: Double) {
+        guard title != headTitle || created != headCreated || paper.head == nil else { return }
+        headTitle = title
+        headCreated = created
+        updateHead()
+    }
+
+    private static let dateFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .full
+        f.timeStyle = .short
+        return f
+    }()
+
+    private var titleOnA4: Bool { geometry?.isPDF == false && doc?.paper["a4"]?.truthy == true }
+
+    private func updateHead() {
+        guard doc != nil else { return }
+        let date = headCreated > 0 ? Self.dateFormat.string(from: Date(timeIntervalSince1970: headCreated / 1000)) : ""
+        let shown = titleField == nil ? headTitle : ""
+        paper.head = PaperView.Head(title: shown.isEmpty && titleField != nil ? " " : shown, date: date, a4: titleOnA4)
+    }
+
+    @objc private func titleTapped(_ g: UITapGestureRecognizer) {
+        guard !reading, titleField == nil else { return }
+        let z = max(canvas.zoomScale, 0.01)
+        let loc = g.location(in: canvas)
+        let p = CGPoint(x: loc.x / z, y: loc.y / z)
+        let r = PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8)
+        guard r.contains(p) else { return }
+        // a dot the pen or finger just left on the title is taken away
+        if Date().timeIntervalSince(lastStrokeAt) < 1.0, let last = canvas.drawing.strokes.last,
+           last.renderBounds.width < 14, last.renderBounds.height < 14, r.intersects(last.renderBounds) {
+            var strokes = canvas.drawing.strokes
+            strokes.removeLast()
+            loading = true
+            canvas.drawing = PKDrawing(strokes: strokes)
+            lastDrawing = canvas.drawing
+            DispatchQueue.main.async { [weak self] in self?.loading = false }
+        }
+        beginTitleEdit()
+    }
+
+    private func beginTitleEdit() {
+        let f = UITextField()
+        f.text = headTitle
+        f.placeholder = "Untitled page"
+        f.delegate = self
+        f.returnKeyType = .done
+        f.autocorrectionType = .no
+        f.clearButtonMode = .whileEditing
+        f.textAlignment = .natural
+        let paperColour = doc?.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
+        f.backgroundColor = paperColour
+        f.textColor = paperColour.lightness > 0.5 ? UIColor(rgb: 0x1d1d1f) : UIColor(rgb: 0xeeeef0)
+        f.tintColor = UIColor(Theme.accent)
+        f.accessibilityLabel = "Page title"
+        f.accessibilityIdentifier = "pageTitle"
+        addSubview(f)
+        titleField = f
+        // while typing, the field is what VoiceOver and tests see
+        isAccessibilityElement = false
+        accessibilityElements = [f]
+        updateHead()
+        layoutTitleField()
+        f.becomeFirstResponder()
+    }
+
+    private func layoutTitleField() {
+        guard let f = titleField else { return }
+        let z = canvas.zoomScale
+        let r = PaperView.titleRect(a4: titleOnA4)
+        let o = canvas.contentOffset
+        f.frame = CGRect(x: r.minX * z - o.x, y: r.minY * z - o.y, width: r.width * z, height: 40 * z)
+        f.font = .systemFont(ofSize: max(10, 28 * z), weight: .medium)
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        let new = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        textField.removeFromSuperview()
+        titleField = nil
+        accessibilityElements = nil
+        isAccessibilityElement = true
+        if new != headTitle {
+            headTitle = new
+            onTitle?(new)
+        }
+        updateHead()
+    }
+
+    // MARK: highlighter layer
+
+    /// Draw the highlighter strokes in the highlight layer (one even layer, under the writing).
+    private func refreshHighlights(force: Bool = false) {
+        let marks = canvas.drawing.strokes.filter { $0.ink.inkType == .marker }
+        var sig = "\(marks.count)"
+        for m in marks { let b = m.renderBounds; sig += String(format: "|%.1f,%.1f,%.1f,%.1f", b.minX, b.minY, b.width, b.height) }
+        paper.previewHighlight(nil, color: .clear, width: 1)
+        guard force || sig != highlightSignature else { return }
+        highlightSignature = sig
+        paper.setHighlights(marks.map { s in
+            let path = CGMutablePath()
+            var first = true
+            for p in s.path {
+                let l = p.location.applying(s.transform)
+                if first { path.move(to: l); first = false } else { path.addLine(to: l) }
+            }
+            if s.path.count == 1, let p = s.path.first { path.addLine(to: p.location.applying(s.transform)) }
+            var t = s.transform
+            let mask = s.mask.flatMap { $0.cgPath.copy(using: &t) }
+            return PaperView.HighlightStroke(path: path, color: s.ink.color, width: s.path.first?.size.width ?? 18, mask: mask)
+        })
+    }
+
+    /// The highlighter stroke being drawn, shown right away in the same layer.
+    private func highlightMoved(_ pts: [CGPoint], ended: Bool) {
+        guard let s = setup, s.pen.highlighter, let first = pts.first else { return }
+        let z = max(canvas.zoomScale, 0.01)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: first.x / z, y: first.y / z))
+        for p in pts.dropFirst() { path.addLine(to: CGPoint(x: p.x / z, y: p.y / z)) }
+        if pts.count == 1 { path.addLine(to: CGPoint(x: first.x / z + 0.1, y: first.y / z)) }
+        paper.previewHighlight(path, color: color(s.pen.color), width: CGFloat(s.pen.width))
+        previewRound += 1
+        if ended {
+            // normally the finished stroke replaces it; if PencilKit dropped the stroke, clear it anyway
+            let round = previewRound
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, self.previewRound == round else { return }
+                self.paper.previewHighlight(nil, color: .clear, width: 1)
+            }
+        }
+    }
+
     // MARK: export
 
     /// A PDF of this page for sharing or printing (see `PageExporter`).
@@ -411,7 +589,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         setup = s
         switch s.tool {
         case .ink, .shape:
-            canvas.tool = PKInkingTool(s.pen.highlighter ? .marker : .pen, color: color(s.pen.color), width: CGFloat(s.pen.width))
+            // highlighters are drawn by the highlight layer; PencilKit keeps them almost invisible
+            let c = color(s.pen.color)
+            canvas.tool = PKInkingTool(s.pen.highlighter ? .marker : .pen,
+                                       color: s.pen.highlighter ? c.withAlphaComponent(InkConvert.hiddenHighlightAlpha) : c,
+                                       width: CGFloat(s.pen.width))
         case .eraser:
             canvas.tool = PKEraserTool(s.pointEraser ? .bitmap : .vector)
         case .lasso:
@@ -460,6 +642,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             scrollBeforeShapes = nil
         }
         if wheelPress.isEnabled == reading { wheelPress.isEnabled = !reading }
+        let highlighting = !reading && setup?.pen.highlighter == true && { if case .ink? = setup?.tool { return true }; return false }()
+        if hlPreview.isEnabled != highlighting { hlPreview.isEnabled = highlighting }
+        if titleTap.isEnabled == reading { titleTap.isEnabled = !reading }
     }
 
     private func updateTouchTypes() {
@@ -467,12 +652,13 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         if fingerDraws { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
         wheelPress.allowedTouchTypes = types
         shapePan.allowedTouchTypes = types
+        hlPreview.allowedTouchTypes = types
     }
 
     private func isRulerGesture(_ g: UIGestureRecognizer) -> Bool { g === rulerPan || g === rulerTurn }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        if g === wheelPress || other === wheelPress { return true }
+        if g === wheelPress || other === wheelPress || g === hlPreview || other === hlPreview || g === titleTap || other === titleTap { return true }
         return isRulerGesture(g) && isRulerGesture(other)
     }
 
@@ -487,6 +673,17 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     @objc private func rulerPanned(_ g: UIPanGestureRecognizer) {
+        let p = g.location(in: self)
+        if g.state == .began {
+            // starting on the round handle turns the ruler; anywhere else moves it
+            let t = g.translation(in: self)
+            rotatingRuler = ruler.isOnHandle(CGPoint(x: p.x - t.x, y: p.y - t.y), in: self)
+        }
+        if rotatingRuler {
+            ruler.aim(at: p, in: self, ended: g.state == .ended)
+            if g.state == .ended || g.state == .cancelled { rotatingRuler = false }
+            return
+        }
         ruler.move(by: g.translation(in: self))
         g.setTranslation(.zero, in: self)
         if g.state == .ended { ruler.keepInside(bounds) }
@@ -527,7 +724,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let before = lastDrawing
         let now = canvas.drawing
         lastDrawing = now
+        refreshHighlights()
         guard !loading else { return }
+        if now.strokes.count > before.strokes.count { lastStrokeAt = Date() }
         if now.strokes.count == before.strokes.count + 1, let stroke = now.strokes.last,
            afterNewStroke(stroke, before: before) {
             return // the drawing was replaced, which reports the change again
@@ -660,7 +859,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func commitShape(to p: CGPoint) {
         defer { clearPreview() }
         guard let s = setup, let a = shapeStart, hypot(p.x - a.x, p.y - a.y) > 3 else { return }
-        let ink = PKInk(s.pen.highlighter ? .marker : .pen, color: color(s.pen.color))
+        let c = color(s.pen.color)
+        let ink = PKInk(s.pen.highlighter ? .marker : .pen, color: s.pen.highlighter ? c.withAlphaComponent(InkConvert.hiddenHighlightAlpha) : c)
         let made = shapeLines(to: p).map { makeStroke($0, ink: ink, width: CGFloat(s.pen.width)) }
         let before = canvas.drawing
         replaceDrawing(PKDrawing(strokes: before.strokes + made), undoTo: before, name: "Shape")
@@ -678,6 +878,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             canvas.drawingGestureRecognizer.isEnabled = false
             shapePan.isEnabled = false
             clearPreview()
+            paper.previewHighlight(nil, color: .clear, width: 1)
             updateGestures()
             openWheel(at: p, editor: editor)
         case .changed:
@@ -763,6 +964,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         auto = Self.autoInk(for: p)
         paper.build(doc: d, geometry: g, store: library.store)
         editor?.paper = p
+        updateHead()
         pdfShown(reset: false)
         if auto != oldAuto {
             // ink in the paper's colour follows the new page colour
@@ -843,11 +1045,13 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
+        layoutTitleField()
         let pct = Int((canvas.zoomScale * 100).rounded())
         if editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        layoutTitleField()
         guard !paper.pdf.pages.isEmpty else { return }
         visibleChanged(settled: false)
         updatePDFStatus()

@@ -376,14 +376,24 @@ private struct SyncDot: View {
     var body: some View {
         Button { ui.showSettings = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: "icloud")
+                // the cloud itself shows how sync is doing
+                Image(systemName: symbol).foregroundStyle(color)
                 Circle().fill(color).frame(width: 8, height: 8)
             }
-            .foregroundStyle(Theme.mute)
             .frame(height: 38).padding(.horizontal, 6)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Sync: \(model.statusText)")
+    }
+
+    private var symbol: String {
+        switch model.syncStatus {
+        case .ok: return "checkmark.icloud"
+        case .syncing, .connecting: return "arrow.triangle.2.circlepath.icloud"
+        case .offline: return "icloud.slash"
+        case .error: return "exclamationmark.icloud"
+        case .off: return "icloud"
+        }
     }
 
     private var color: Color {

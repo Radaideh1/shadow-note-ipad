@@ -17,22 +17,35 @@ struct Ribbon: View {
     @State private var shapeOptions = false
     @State private var editingPen: String?
 
+    @State private var rulesOpen = false
+    @State private var colourOpen = false
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 0) {
+            // undo and redo always stay here on the left, however many tools there are
             HStack(spacing: 3) {
-                switch tab {
-                case "home": home
-                case "insert": insert
-                case "view": viewTab
-                default: draw
-                }
+                RibbonButton("Undo", symbol: "arrow.uturn.backward") { editor.undo() }
+                RibbonButton("Redo", symbol: "arrow.uturn.forward") { editor.redo() }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.leading, 8)
+            .disabled(!pageOpen)
+            Rectangle().fill(Theme.line).frame(width: 1, height: 30).padding(.leading, 6)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 3) {
+                    switch tab {
+                    case "home": home
+                    case "insert": insert
+                    case "view": viewTab
+                    default: draw
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+            }
+            .disabled(!pageOpen && tab != "home")
         }
         .frame(height: 56)
         .background(Theme.rib)
-        .disabled(!pageOpen && tab != "home")
         .onChange(of: picture) { _, item in
             guard let item else { return }
             Task {
@@ -45,9 +58,6 @@ struct Ribbon: View {
     // MARK: tabs
 
     @ViewBuilder private var home: some View {
-        RibbonButton("Undo", symbol: "arrow.uturn.backward") { editor.undo() }.disabled(!pageOpen)
-        RibbonButton("Redo", symbol: "arrow.uturn.forward") { editor.redo() }.disabled(!pageOpen)
-        Sep()
         RibbonButton("New page", symbol: "doc.badge.plus", showsLabel: true, action: addPage)
         RibbonButton("New section", symbol: "folder.badge.plus", showsLabel: true, action: addSection)
         RibbonButton("New PDF page", symbol: "doc.richtext", showsLabel: true) { pickPDF(false) }
@@ -80,6 +90,16 @@ struct Ribbon: View {
             .popover(isPresented: Binding(get: { editingPen == pen.id }, set: { if !$0 { editingPen = nil } })) {
                 PenEditor(penId: pen.id).environment(editor)
             }
+            // hold a pen and drag it onto another to change the order
+            .draggable(pen.id) {
+                PenPicture(highlighter: pen.highlighter, color: swatch(pen.color), raised: true)
+                    .frame(width: 44, height: 44)
+            }
+            .dropDestination(for: String.self) { ids, _ in
+                guard let id = ids.first, id != pen.id, editor.pen(id) != nil else { return false }
+                withAnimation(.snappy) { editor.movePen(id, before: pen.id) }
+                return true
+            }
         }
         Menu {
             Button { editingPen = editor.addPen(highlighter: false) } label: { Label("Add pen", systemImage: "pencil.tip") }
@@ -93,36 +113,30 @@ struct Ribbon: View {
             .popover(isPresented: $shapeOptions) { ShapeOptions().environment(editor) }
         RibbonToggle("Ruler", symbol: "ruler", isOn: Binding(get: { editor.ruler }, set: { editor.ruler = $0 }))
         RibbonToggle("Finger draws", symbol: "hand.draw", isOn: Binding(get: { editor.fingerDraws }, set: { editor.fingerDraws = $0 }))
-        Sep()
-        RibbonButton("Undo", symbol: "arrow.uturn.backward") { editor.undo() }
-        RibbonButton("Redo", symbol: "arrow.uturn.forward") { editor.redo() }
     }
 
     @ViewBuilder private var viewTab: some View {
-        Menu {
-            ForEach(ruleChoices.indices, id: \.self) { i in
-                let r = ruleChoices[i]
-                Button { editor.setPaper("rule", .string(r.0)) } label: { check(r.1, editor.rule == r.0) }
-            }
-            Divider()
-            Menu("Line colour") {
-                ForEach(["blue", "gray", "green", "red", "purple"], id: \.self) { c in
-                    Button { editor.setPaper("color", .string(c)) } label: { check(c.capitalized, editor.ruleColor == c) }
-                }
-            }
-            if editor.rule.hasPrefix("lines") && !editor.a4 {
-                Button { editor.setPaper("margin", .bool(!editor.margin)) } label: { check("Red margin line", editor.margin) }
-            }
-        } label: { RibbonFace(symbol: "line.3.horizontal", label: "Rule lines", showsLabel: true, on: false) }
-        .accessibilityLabel("Rule lines")
+        Button { rulesOpen = true } label: { RibbonFace(symbol: "line.3.horizontal", label: "Rule lines", showsLabel: true, on: rulesOpen) }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Rule lines")
+            .popover(isPresented: $rulesOpen) { RulesPopover().environment(editor) }
 
-        Menu {
-            ForEach(pageColors.indices, id: \.self) { i in
-                let c = pageColors[i]
-                Button { editor.setPaper("bg", c.1.map(JSON.string) ?? .null) } label: { check(c.0, editor.pageColor == c.1) }
+        Button { colourOpen = true } label: {
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(editor.pageColor.flatMap(Color.init(hex:)) ?? Color(uiColor: PageTheme.paper))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.line))
+                    .frame(width: 20, height: 20)
+                Text("Page colour").font(.system(size: 13.5)).foregroundStyle(Theme.mute)
             }
-        } label: { RibbonFace(symbol: "paintbrush", label: "Page colour", showsLabel: true, on: false) }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: 9).fill(colourOpen ? Theme.selb : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
         .accessibilityLabel("Page colour")
+        .popover(isPresented: $colourOpen) { PageColourPopover().environment(editor) }
 
         RibbonToggle("A4 guides", symbol: "doc", showsLabel: true,
                      isOn: Binding(get: { editor.a4 }, set: { editor.setPaper("a4", .bool($0)) }))
