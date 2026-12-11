@@ -1,40 +1,114 @@
 import SwiftUI
 import ShadowCore
 
-// MARK: - Bags pane (bags → book groups → books)
+/// Which side panes are showing, like OneNote: none, only sections and pages, or all three columns.
+enum NavState: String {
+    case hidden, pages, all
+}
 
-struct BagsPane: View {
+/// An item's own colour, else the accent colour.
+func itemTint(_ item: Item) -> Color { item.color.flatMap(Color.init(hex:)) ?? Theme.accent }
+
+// MARK: - column 1: bags (always the same list)
+
+struct BagsColumn: View {
     @Environment(LibraryModel.self) private var model
+    let bagId: String
+    let select: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image("Cover").resizable().interpolation(.high).scaledToFit().frame(width: 36, height: 36)
+                Text("Shadow Note").font(.system(size: 17, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).frame(height: 58)
+            Divider().overlay(Theme.line)
+            ScrollView {
+                LazyVStack(spacing: 3) {
+                    let bags = model.children(of: nil)
+                    if bags.isEmpty { Tip("No bags yet. Press + Bag below, or connect to your server in Settings.") }
+                    ForEach(bags) { bag in
+                        let on = bag.id == bagId
+                        HStack(spacing: 12) {
+                            TintedIcon(icon: .bag, color: itemTint(bag), size: 44)
+                            Text(bag.title.isEmpty ? "Untitled bag" : bag.title)
+                                .font(.system(size: 16, weight: on ? .semibold : .medium))
+                                .lineLimit(2)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 62)
+                        .background(RoundedRectangle(cornerRadius: 11).fill(on ? Theme.selb : .clear))
+                        .contentShape(Rectangle())
+                        .onTapGesture { select(bag.id) }
+                        .contextMenu { ItemMenu(item: bag) }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+                    }
+                }
+                .padding(6)
+            }
+            Divider().overlay(Theme.line)
+            FooterButton(title: "Bag", label: "New bag") {
+                if let b = model.add(.bag, under: nil) { select(b.id) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+        }
+    }
+}
+
+// MARK: - column 2: groups and books in the chosen bag
+
+struct BooksColumn: View {
+    @Environment(LibraryModel.self) private var model
+    let bagId: String
     let bookId: String
     let open: (String) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Bags").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.mute)
-                Spacer()
-                Button { _ = model.add(.bag, under: nil) } label: { Image(systemName: "plus").frame(width: 34, height: 34) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("New bag")
-            }
-            .padding(.leading, 14).padding(.trailing, 6).padding(.top, 8)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    let bags = model.children(of: nil)
-                    if bags.isEmpty {
-                        Tip("No bags yet. Press + above to make your first bag, or connect to your server in Settings.")
+            if let bag = model.item(bagId), bag.type == .bag, !bag.deleted {
+                HStack(spacing: 8) {
+                    Text(bag.title.isEmpty ? "Untitled bag" : bag.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Menu { ItemMenu(item: bag) } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 40, height: 40)
                     }
-                    ForEach(bags) { bag in
-                        TreeNode(item: bag, depth: 0, bookId: bookId, open: open)
-                    }
+                    .accessibilityLabel("Bag options")
                 }
-                .padding(.horizontal, 6).padding(.bottom, 20)
+                .padding(.leading, 14).padding(.trailing, 6).frame(height: 58)
+                Divider().overlay(Theme.line)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        let kids = model.children(of: bag.id)
+                        if kids.isEmpty { Tip("This bag is empty. Press + Book below.") }
+                        ForEach(kids) { k in BookTreeRow(item: k, depth: 0, bookId: bookId, open: open) }
+                    }
+                    .padding(6)
+                }
+                Divider().overlay(Theme.line)
+                Menu {
+                    Button { if let b = model.add(.book, under: bag.id) { open(b.id) } } label: { Label("New book", systemImage: "book.closed") }
+                    Button { _ = model.add(.group, under: bag.id) } label: { Label("New group", systemImage: "folder") }
+                } label: {
+                    FooterLabel(title: "Book")
+                }
+                .accessibilityLabel("New book or group")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+            } else {
+                Spacer()
+                Tip("Choose a bag.")
+                Spacer()
             }
         }
     }
 }
 
-private struct TreeNode: View {
+private struct BookTreeRow: View {
     @Environment(LibraryModel.self) private var model
     let item: Item
     let depth: Int
@@ -42,52 +116,37 @@ private struct TreeNode: View {
     let open: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             row
-            if item.type != .book && !item.collapsed {
+            if item.type == .group && !item.collapsed {
                 let kids = model.children(of: item.id)
-                if kids.isEmpty {
-                    Tip(item.type == .bag ? "Empty bag. Use ⋯ to add a book." : "Empty group. Use ⋯ to add a book.")
-                        .padding(.leading, CGFloat(depth + 1) * 14)
-                }
-                ForEach(kids) { k in
-                    AnyView(TreeNode(item: k, depth: depth + 1, bookId: bookId, open: open))
-                }
+                if kids.isEmpty { Tip("Empty group. Use ⋯ to add a book.").padding(.leading, CGFloat(depth + 1) * 16) }
+                ForEach(kids) { k in AnyView(BookTreeRow(item: k, depth: depth + 1, bookId: bookId, open: open)) }
             }
         }
     }
 
-    private var tint: Color { item.color.flatMap(Color.init(hex:)) ?? Theme.mute }
-
     private var row: some View {
         let isBook = item.type == .book
-        let active = isBook && item.id == bookId
-        return HStack(spacing: 7) {
+        let on = isBook && item.id == bookId
+        return HStack(spacing: 10) {
             if !isBook {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .bold))
                     .rotationEffect(.degrees(item.collapsed ? 0 : 90))
                     .foregroundStyle(Theme.mute)
-                    .frame(width: 18)
+                    .frame(width: 12)
             }
-            Image(systemName: item.type == .bag ? "bag.fill" : item.type == .group ? (item.collapsed ? "folder.fill" : "folder") : "book.closed.fill")
-                .foregroundStyle(tint)
-                .frame(width: 20)
-            Text(item.title.isEmpty ? "Untitled" : item.title)
-                .font(.system(size: 14.5, weight: item.type == .bag ? .semibold : .regular))
-                .lineLimit(1)
+            TintedIcon(icon: isBook ? .book : .group, color: itemTint(item), size: isBook ? 34 : 28)
+            Text(item.title.isEmpty ? (isBook ? "Untitled book" : "Untitled group") : item.title)
+                .font(.system(size: isBook ? 15.5 : 15, weight: on ? .semibold : (isBook ? .regular : .medium)))
+                .lineLimit(2)
             Spacer(minLength: 0)
-            Menu { ItemMenu(item: item) } label: {
-                Image(systemName: "ellipsis").foregroundStyle(Theme.mute).frame(width: 30, height: 30)
-            }
         }
-        .padding(.leading, CGFloat(depth) * 14 + (isBook ? 10 : 4))
-        .padding(.trailing, 4)
-        .frame(minHeight: 38)
-        .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.selb : .clear))
-        .overlay(alignment: .leading) {
-            if active { RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 3).padding(.vertical, 9) }
-        }
+        .padding(.leading, CGFloat(depth) * 16 + 8)
+        .padding(.trailing, 8)
+        .frame(minHeight: isBook ? 50 : 44)
+        .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.selb : .clear))
         .contentShape(Rectangle())
         .onTapGesture {
             if isBook { open(item.id) } else { withAnimation(.snappy) { model.setCollapsed(item.id, !item.collapsed) } }
@@ -96,60 +155,70 @@ private struct TreeNode: View {
     }
 }
 
-// MARK: - book pane (sections → pages)
+// MARK: - column 3: sections and pages of the open book
 
-struct BookPane: View {
+struct SectionsColumn: View {
     @Environment(LibraryModel.self) private var model
     let bookId: String
     let pageId: String
     let open: (String) -> Void
+    /// shown when this column is alone: opens the bags and books
+    let back: (() -> Void)?
+    let addSection: () -> Void
+    let addPage: () -> Void
+    let addPDF: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let book = model.item(bookId), book.type == .book, !book.deleted {
-                HStack(spacing: 8) {
-                    Image(systemName: "book.closed.fill").font(.system(size: 20))
-                        .foregroundStyle(book.color.flatMap(Color.init(hex:)) ?? Theme.accent)
-                    Text(book.title.isEmpty ? "Untitled book" : book.title).font(.system(size: 16, weight: .bold)).lineLimit(2)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if let back {
+                    Button(action: back) {
+                        Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 40, height: 40)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show bags and books")
+                }
+                if let book = model.item(bookId), book.type == .book, !book.deleted {
+                    TintedIcon(icon: .book, color: itemTint(book), size: 26)
+                    Text(book.title.isEmpty ? "Untitled book" : book.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Menu { ItemMenu(item: book) } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 40, height: 40)
+                    }
+                    .accessibilityLabel("Book options")
+                } else {
+                    Text("Pick a book").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.mute)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 8)
-                HStack(spacing: 8) {
-                    Pill("+ Page") { addPage(book) }
-                    Pill("+ Section") {
-                        if let s = model.add(.section, under: book.id), let p = model.add(.page, under: s.id) { open(p.id) }
-                    }
-                }
-                .padding(.horizontal, 12).padding(.bottom, 8)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        let sections = model.children(of: book.id)
-                        if sections.isEmpty { Tip("No sections yet. Press + Section.") }
-                        ForEach(sections) { s in SectionNode(section: s, pageId: pageId, open: open) }
-                    }
-                    .padding(.horizontal, 6).padding(.bottom, 20)
-                }
-            } else {
-                Text("Pick a book").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.mute)
-                    .padding(14)
-                Tip("Choose a book in a bag to see its sections and pages here.")
-                    .padding(.horizontal, 6)
-                Spacer()
             }
+            .padding(.leading, back == nil ? 14 : 4).padding(.trailing, 6).frame(height: 58)
+            Divider().overlay(Theme.line)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    if let book = model.item(bookId), book.type == .book, !book.deleted {
+                        let sections = model.children(of: book.id)
+                        if sections.isEmpty { Tip("No sections yet. Press + Section below.") }
+                        ForEach(sections) { s in SectionRows(section: s, pageId: pageId, open: open) }
+                    } else {
+                        Tip("Choose a book to see its sections and pages here.")
+                    }
+                }
+                .padding(6)
+            }
+            Divider().overlay(Theme.line)
+            HStack(spacing: 2) {
+                FooterButton(title: "Section", label: "New section", action: addSection)
+                FooterButton(title: "Page", label: "New page", action: addPage)
+                FooterButton(title: "PDF", label: "New PDF page", action: addPDF)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .disabled(model.item(bookId) == nil)
         }
-    }
-
-    private func addPage(_ book: Item) {
-        var section = model.item(pageId).flatMap { $0.parentId }.flatMap { model.item($0) }
-        if section?.parentId != book.id { section = model.children(of: book.id).first }
-        if section == nil { section = model.add(.section, under: book.id) }
-        guard let s = section, let p = model.add(.page, under: s.id) else { return }
-        if s.collapsed { model.setCollapsed(s.id, false) }
-        open(p.id)
     }
 }
 
-private struct SectionNode: View {
+private struct SectionRows: View {
     @Environment(LibraryModel.self) private var model
     let section: Item
     let pageId: String
@@ -157,43 +226,48 @@ private struct SectionNode: View {
 
     var body: some View {
         let pages = model.children(of: section.id)
-        let tint = section.color.flatMap(Color.init(hex:)) ?? Theme.accent
+        let color = itemTint(section)
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .bold))
                     .rotationEffect(.degrees(section.collapsed ? 0 : 90))
                     .foregroundStyle(Theme.mute)
-                    .frame(width: 18)
-                RoundedRectangle(cornerRadius: 3).fill(tint).frame(width: 5, height: 24)
+                    .frame(width: 12)
+                TintedIcon(icon: .section, color: color, size: 24)
                 Text(section.title.isEmpty ? "Untitled section" : section.title)
-                    .font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+                    .font(.system(size: 15, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                Text("\(pages.count)").font(.system(size: 12)).foregroundStyle(Theme.mute)
+                Text("\(pages.count)").font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.mute)
                 Menu { ItemMenu(item: section) } label: {
-                    Image(systemName: "ellipsis").foregroundStyle(Theme.mute).frame(width: 30, height: 30)
+                    Image(systemName: "ellipsis").foregroundStyle(Theme.mute).frame(width: 30, height: 34)
                 }
             }
-            .padding(.leading, 4).padding(.trailing, 4)
-            .frame(minHeight: 40)
+            .padding(.leading, 6).padding(.trailing, 2)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
             .onTapGesture { withAnimation(.snappy) { model.setCollapsed(section.id, !section.collapsed) } }
             .contextMenu { ItemMenu(item: section) }
 
             if !section.collapsed {
                 ForEach(pages) { p in
-                    let active = p.id == pageId
-                    HStack(spacing: 8) {
-                        Image(systemName: p.isPDF ? "doc.richtext" : "doc.text")
-                            .font(.system(size: 13)).foregroundStyle(Theme.mute).frame(width: 18)
-                        Text(p.title.isEmpty ? "Untitled page" : p.title).font(.system(size: 14)).lineLimit(1)
+                    let on = p.id == pageId
+                    HStack(spacing: 9) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.title.isEmpty ? "Untitled page" : p.title)
+                                .font(.system(size: 14.5, weight: on ? .semibold : .regular)).lineLimit(1)
+                            Text(subtitle(p)).font(.system(size: 12)).foregroundStyle(Theme.mute).lineLimit(1)
+                        }
                         Spacer(minLength: 0)
+                        if p.isPDF {
+                            Image(systemName: "doc.richtext").font(.system(size: 14)).foregroundStyle(Theme.mute)
+                        }
                     }
-                    .padding(.leading, 34).padding(.trailing, 8)
-                    .frame(minHeight: 35)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(active ? Theme.selb : .clear))
+                    .padding(.leading, 40).padding(.trailing, 10)
+                    .frame(minHeight: 50)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(on ? Theme.selb : .clear))
                     .overlay(alignment: .leading) {
-                        if active { RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 3).padding(.vertical, 8).padding(.leading, 26) }
+                        if on { RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 3).padding(.vertical, 10).padding(.leading, 30) }
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { open(p.id) }
@@ -201,6 +275,38 @@ private struct SectionNode: View {
                 }
             }
         }
+    }
+
+    private func subtitle(_ p: Item) -> String {
+        let date = p.updatedAt > 0 ? Date(timeIntervalSince1970: p.updatedAt / 1000).formatted(date: .abbreviated, time: .omitted) : ""
+        return p.isPDF ? (date.isEmpty ? "PDF" : "PDF · " + date) : date
+    }
+}
+
+// MARK: - footer buttons ("+ Page")
+
+struct FooterLabel: View {
+    let title: String
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "plus").font(.system(size: 16, weight: .medium))
+            Text(title).font(.system(size: 16, weight: .medium))
+        }
+        .foregroundStyle(Theme.accent)
+        .padding(.horizontal, 8)
+        .frame(height: 52)
+        .contentShape(Rectangle())
+    }
+}
+
+struct FooterButton: View {
+    let title: String
+    let label: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { FooterLabel(title: title) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
     }
 }
 

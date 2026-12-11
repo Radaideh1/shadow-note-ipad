@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// Opens the app in the iPad simulator, opens a page, writes on it, changes the paper and opens Settings.
 final class SmokeTests: XCTestCase {
@@ -121,6 +122,58 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 5))
         done.tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+
+        // the three looks, chosen in Settings
+        func look(_ mode: String) {
+            app.buttons["Settings"].tap()
+            let card = app.buttons[mode].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 5), "Settings shows the \(mode) look")
+            card.tap()
+            Self.shot(app, "settings-" + mode)
+            app.buttons["Done"].tap()
+            XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+            sleep(1)
+            Self.shot(app, mode)
+        }
+        look("Light")
+        look("Black & grey")
+
+        // the panes, like OneNote: hide all, show only sections and pages, then all three columns
+        let hide = app.buttons["Hide side panes"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        let showAll = app.buttons["Show bags, books and pages"]
+        XCTAssertTrue(showAll.waitForExistence(timeout: 5), "the < button appears on the page")
+        Self.shot(app, "panes-hidden")
+        app.buttons["Show sections and pages"].tap()
+        let back = app.buttons["Show bags and books"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "only sections and pages, with a way back")
+        Self.shot(app, "panes-pages")
+        back.tap()
+        XCTAssertTrue(app.staticTexts["Test bag"].waitForExistence(timeout: 5), "all three columns again")
+        XCTAssertTrue(app.staticTexts["Test book"].exists)
+        look("Dark")
+    }
+
+    /// A small JPEG of the screen in the log, so the look can be checked from the CI log.
+    static func shot(_ app: XCUIApplication, _ name: String) {
+        let full = app.screenshot()
+        let a = XCTAttachment(screenshot: full)
+        a.name = name
+        a.lifetime = .keepAlways
+        XCTContext.runActivity(named: "screenshot " + name) { $0.add(a) }
+        let img = full.image
+        let w: CGFloat = 900
+        let size = CGSize(width: w, height: (img.size.height * w / max(img.size.width, 1)).rounded())
+        let small = UIGraphicsImageRenderer(size: size).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+        guard let data = small.jpegData(compressionQuality: 0.62) else { return }
+        let b64 = data.base64EncodedString()
+        var i = 0, n = 0
+        while i < b64.count {
+            let start = b64.index(b64.startIndex, offsetBy: i), end = b64.index(start, offsetBy: min(6000, b64.count - i))
+            print("SHOT|\(name)|\(n)|\(b64[start..<end])")
+            i += 6000; n += 1
+        }
     }
 
     /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.

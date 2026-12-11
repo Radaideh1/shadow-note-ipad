@@ -9,11 +9,20 @@ enum RichText {
 
     private static var cache: [String: NSAttributedString] = [:]
 
-    static func attributed(_ html: String) -> NSAttributedString {
-        if let c = cache[html] { return c }
-        let out = convert(html)
+    /// Text on light pages: dark ink, darker quotes and links.
+    static let inkOnLight = UIColor(red: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1)
+    static let quoteOnLight = UIColor(red: 90 / 255, green: 90 / 255, blue: 98 / 255, alpha: 1)
+    static let linkOnLight = UIColor(red: 30 / 255, green: 100 / 255, blue: 210 / 255, alpha: 1)
+
+    static func attributed(_ html: String, lightPage: Bool = false) -> NSAttributedString {
+        let ink = lightPage ? inkOnLight : Self.ink
+        let quote = lightPage ? quoteOnLight : Self.quote
+        let link = lightPage ? linkOnLight : Self.link
+        let key = (lightPage ? "L" : "D") + html
+        if let c = cache[key] { return c }
+        let out = convert(html, ink: ink, quote: quote, link: link)
         if cache.count > 400 { cache.removeAll() }
-        cache[html] = out
+        cache[key] = out
         return out
     }
 
@@ -26,7 +35,7 @@ enum RichText {
         var quote = false
     }
 
-    private static func convert(_ html: String) -> NSAttributedString {
+    private static func convert(_ html: String, ink: UIColor, quote: UIColor, link: UIColor) -> NSAttributedString {
         let out = NSMutableAttributedString()
         var stack: [(tag: String, style: Style)] = []
         var style = Style()

@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
@@ -145,7 +146,7 @@ final class RulerView: UIView {
         let shape = UIBezierPath(roundedRect: body, cornerRadius: 10)
         UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 0.82).setFill()
         shape.fill()
-        UIColor(red: 212 / 255, green: 167 / 255, blue: 44 / 255, alpha: 0.9).setStroke()
+        UIColor(Theme.accent).withAlphaComponent(0.9).setStroke()
         shape.lineWidth = 1
         shape.stroke()
         // millimetre ticks along both edges (96 px per inch: about 3.78 px per mm)
@@ -219,14 +220,25 @@ final class ToolWheel: UIView {
             b.layer.cornerRadius = size / 2
             b.backgroundColor = UIColor(white: 1, alpha: item.tool == current ? 0.16 : 0.05)
             b.layer.borderWidth = item.tool == current ? 2 : 0
-            b.layer.borderColor = UIColor(red: 212 / 255, green: 167 / 255, blue: 44 / 255, alpha: 1).cgColor
+            b.layer.borderColor = UIColor(Theme.accent).cgColor
             let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
             if let s = item.symbol {
                 b.setImage(UIImage(systemName: s, withConfiguration: cfg), for: .normal)
                 b.tintColor = UIColor(white: 0.92, alpha: 1)
             } else {
-                b.setImage(UIImage(systemName: item.highlighter ? "highlighter" : "pencil.tip", withConfiguration: cfg), for: .normal)
-                b.tintColor = item.color ?? .white
+                // the pen picture in its colour, standing in the circle
+                if let pic = UIImage(named: item.highlighter ? ShadowIcon.highlighter.rawValue : ShadowIcon.pen.rawValue) {
+                    let shown = pic.multiplied(by: item.color ?? .white)
+                    let iv = UIImageView(image: shown)
+                    iv.contentMode = .scaleAspectFit
+                    iv.isUserInteractionEnabled = false
+                    iv.frame = b.bounds.insetBy(dx: 15, dy: 5)
+                    b.addSubview(iv)
+                    b.clipsToBounds = true
+                } else {
+                    b.setImage(UIImage(systemName: item.highlighter ? "highlighter" : "pencil.tip", withConfiguration: cfg), for: .normal)
+                    b.tintColor = item.color ?? .white
+                }
             }
             b.accessibilityLabel = item.label
             b.accessibilityIdentifier = "wheel." + item.label

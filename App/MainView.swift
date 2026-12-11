@@ -11,8 +11,8 @@ struct MainView: View {
     @AppStorage("ui.book") private var bookId = ""
     @AppStorage("ui.page") private var pageId = ""
     @AppStorage("ui.tab") private var tab = "draw"
-    @State private var showBags = true
-    @State private var showBook = true
+    @AppStorage("ui.nav") private var navRaw = NavState.all.rawValue
+    @AppStorage("ui.bag") private var bagId = ""
     @State private var newTitle = ""
     @State private var pickingPDF = false
     @State private var pdfIntoPage = false
@@ -24,14 +24,14 @@ struct MainView: View {
             let narrow = geo.size.width < 1000
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
-                    if !narrow { panes(narrow: false) }
+                    if !narrow && nav != .hidden { columns(narrow: false).transition(.move(edge: .leading)) }
                     main(narrow: narrow)
                 }
-                if narrow && (showBags || showBook) {
+                if narrow && nav != .hidden {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
-                        .onTapGesture { withAnimation(.snappy) { showBags = false; showBook = false } }
-                    panes(narrow: true)
+                        .onTapGesture { setNav(.hidden) }
+                    columns(narrow: true)
                         .shadow(color: .black.opacity(0.5), radius: 20)
                         .transition(.move(edge: .leading))
                 }
@@ -43,6 +43,7 @@ struct MainView: View {
         .environment(ui)
         .environment(editor)
         .onAppear { chooseStart() }
+        .onChange(of: bookId) { _, id in if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) } }
         .onChange(of: model.revision) { _, _ in if model.item(bookId) == nil || model.item(bookId)?.deleted == true { chooseStart() } }
         .onChange(of: phase) { _, p in if p == .active { model.wake() } }
         .sheet(isPresented: $ui.showSettings) { SettingsView() }
@@ -86,28 +87,71 @@ struct MainView: View {
         }
     }
 
-    // MARK: panes
+    // MARK: side panes
 
-    private func panes(narrow: Bool) -> some View {
+    private var nav: NavState { NavState(rawValue: navRaw) ?? .all }
+
+    private func setNav(_ n: NavState) { withAnimation(.snappy(duration: 0.28)) { navRaw = n.rawValue } }
+
+    /// The chosen bag: the one picked, else the one holding the open book, else the first.
+    private var currentBag: String {
+        if let b = model.item(bagId), b.type == .bag, !b.deleted { return bagId }
+        var id: String? = bookId
+        while let i = model.item(id) { if i.type == .bag { return i.id }; id = i.parentId }
+        return model.children(of: nil).first?.id ?? ""
+    }
+
+    private func isInside(_ id: String, _ ancestor: String) -> Bool {
+        var cur: String? = id
+        while let i = model.item(cur) { if i.id == ancestor { return true }; cur = i.parentId }
+        return false
+    }
+
+    private func firstBook(in id: String) -> String? {
+        for k in model.children(of: id) {
+            if k.type == .book { return k.id }
+            if let b = firstBook(in: k.id) { return b }
+        }
+        return nil
+    }
+
+    /// Picking a bag shows its books; the book you had open in it last comes back.
+    private func selectBag(_ id: String) {
+        bagId = id
+        if isInside(bookId, id) { return }
+        let last = UserDefaults.standard.string(forKey: "ui.bookFor." + id) ?? ""
+        if let b = model.item(last), b.type == .book, !b.deleted, isInside(last, id) { openBook(last) }
+        else { openBook(firstBook(in: id) ?? "") }
+    }
+
+    private func openBook(_ id: String) {
+        bookId = id
+        if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) }
+    }
+
+    private func columns(narrow: Bool) -> some View {
         HStack(spacing: 0) {
-            if showBags {
-                BagsPane(bookId: bookId) { id in
-                    bookId = id
-                    withAnimation(.snappy) { showBook = true }
-                }
-                .frame(width: 250)
-                .background(Theme.pane)
+            if nav == .all {
+                BagsColumn(bagId: currentBag, select: selectBag)
+                    .frame(width: 236)
+                    .background(Theme.pane)
+                Divider().overlay(Theme.line)
+                BooksColumn(bagId: currentBag, bookId: bookId, open: openBook)
+                    .frame(width: 246)
+                    .background(Theme.pane2)
                 Divider().overlay(Theme.line)
             }
-            if showBook {
-                BookPane(bookId: bookId, pageId: pageId) { id in
-                    pageId = id
-                    if narrow { withAnimation(.snappy) { showBags = false; showBook = false } }
-                }
-                .frame(width: 262)
-                .background(Theme.pane2)
-                Divider().overlay(Theme.line)
-            }
+            SectionsColumn(bookId: bookId, pageId: pageId,
+                           open: { id in
+                               pageId = id
+                               if narrow { setNav(.hidden) }
+                           },
+                           back: nav == .pages ? { setNav(.all) } : nil,
+                           addSection: addSection, addPage: addPage,
+                           addPDF: { pdfIntoPage = false; pickingPDF = true })
+                .frame(width: 276)
+                .background(nav == .all ? Theme.rib : Theme.pane2)
+            Divider().overlay(Theme.line)
         }
     }
 
@@ -115,26 +159,44 @@ struct MainView: View {
 
     private func main(narrow: Bool) -> some View {
         VStack(spacing: 0) {
-            TopBar(tab: $tab, panesOpen: showBags || showBook) {
-                withAnimation(.snappy) {
-                    let open = !(showBags || showBook)
-                    showBags = open; showBook = open
-                }
-            }
+            TopBar(tab: $tab, book: model.item(bookId), nav: nav, canExport: openPage != nil,
+                   toggleNav: { setNav(nav == .hidden ? .pages : .hidden) },
+                   openAll: { setNav(nav == .all ? .hidden : .all) },
+                   export: { exporting = true })
             if !editor.reading {
                 Ribbon(tab: tab, pageOpen: openPage != nil, addPage: addPage, addSection: addSection,
                        pickPDF: { into in pdfIntoPage = into; pickingPDF = true },
                        export: { exporting = true })
             }
             Divider().overlay(Theme.line)
-            if let page = openPage {
-                PageScreen(page: page).id(page.id)
-            } else {
-                ContentUnavailableView(model.item(bookId) == nil ? "Pick a book" : "Choose a page",
-                                       systemImage: "doc.text",
-                                       description: Text("Your notes are saved as files on this iPad: \(model.folderDescription)."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Theme.bg)
+            Group {
+                if let page = openPage {
+                    // a new look rebuilds the page (paper and ink colours)
+                    PageScreen(page: page).id(page.id + ThemeStore.shared.mode.rawValue)
+                } else {
+                    ContentUnavailableView(model.item(bookId) == nil ? "Pick a book" : "Choose a page",
+                                           systemImage: "doc.text",
+                                           description: Text("Your notes are saved as files on this iPad: \(model.folderDescription)."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.bg)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if nav == .hidden {
+                    // like OneNote: opens bags, books, sections and pages
+                    Button { setNav(.all) } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 40, height: 40)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.pane2.opacity(0.95)))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(10)
+                    .accessibilityLabel("Show bags, books and pages")
+                    .transition(.opacity)
+                }
             }
         }
     }
@@ -205,69 +267,90 @@ struct MainView: View {
 
 // MARK: - top bar
 
+/// Like OneNote: the book on the left, the tabs in the middle, share, settings and the pane button on the right.
 private struct TopBar: View {
     @Environment(LibraryModel.self) private var model
     @Environment(Editor.self) private var editor
     @Environment(AppUI.self) private var ui
     @Binding var tab: String
-    let panesOpen: Bool
-    let togglePanes: () -> Void
+    let book: Item?
+    let nav: NavState
+    let canExport: Bool
+    let toggleNav: () -> Void
+    let openAll: () -> Void
+    let export: () -> Void
 
     var body: some View {
         ZStack {
-            HStack(spacing: 6) {
-                Button(action: togglePanes) {
-                    Label("Books", systemImage: panesOpen ? "sidebar.left" : "books.vertical")
-                        .labelStyle(.titleAndIcon)
-                        .font(.system(size: 14, weight: .medium))
-                        .padding(.horizontal, 12).frame(height: 34)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.chip))
+            HStack(spacing: 2) {
+                Button(action: openAll) {
+                    HStack(spacing: 9) {
+                        if let book { TintedIcon(icon: .book, color: itemTint(book), size: 26) }
+                        else { Image("Cover").resizable().scaledToFit().frame(width: 26, height: 26) }
+                        Text(book.map { $0.title.isEmpty ? "Untitled book" : $0.title } ?? "Shadow Note")
+                            .font(.system(size: 16, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: 220, alignment: .leading)
+                    }
+                    .padding(.horizontal, 10).frame(height: 42)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Books")
                 Spacer()
                 SyncDot()
-                Button { withAnimation(.snappy) { editor.reading.toggle() } } label: {
-                    Image(systemName: "book").frame(width: 38, height: 38)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(editor.reading ? Theme.selb : .clear))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reading mode")
-                Button { ui.showSettings = true } label: {
-                    Image(systemName: "gearshape").frame(width: 38, height: 38)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Settings")
+                bar("book", "Reading mode", on: editor.reading) { withAnimation(.snappy) { editor.reading.toggle() } }
+                bar("square.and.arrow.up", "Share") { export() }
+                    .disabled(!canExport)
+                    .opacity(canExport ? 1 : 0.4)
+                bar("gearshape", "Settings") { ui.showSettings = true }
+                // -><- shows the sections and pages; ↖↘ hides the panes again
+                bar(nav == .hidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    nav == .hidden ? "Show sections and pages" : "Hide side panes") { toggleNav() }
             }
             if editor.reading {
                 Button { withAnimation(.snappy) { editor.reading = false } } label: {
                     Label("Reading · Done", systemImage: "book")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .padding(.horizontal, 14).frame(height: 34)
-                        .background(Capsule().fill(Theme.selb))
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.onAccent)
+                        .padding(.horizontal, 16).frame(height: 36)
+                        .background(Capsule().fill(Theme.accent))
                 }
                 .buttonStyle(.plain)
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     ForEach(["home", "insert", "draw", "view"], id: \.self) { t in
-                        Button { tab = t } label: {
+                        Button { withAnimation(.snappy(duration: 0.2)) { tab = t } } label: {
                             Text(t.capitalized)
-                                .font(.system(size: 14, weight: tab == t ? .semibold : .regular))
-                                .foregroundStyle(tab == t ? Theme.ink : Theme.mute)
-                                .padding(.horizontal, 13).frame(height: 34)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(tab == t ? Theme.hov : .clear))
-                                .overlay(alignment: .bottom) {
-                                    if tab == t { Rectangle().fill(Theme.accent).frame(height: 2).padding(.horizontal, 4) }
-                                }
+                                .font(.system(size: 15, weight: tab == t ? .semibold : .regular))
+                                .foregroundStyle(tab == t ? Theme.onAccent : Theme.ink.opacity(0.88))
+                                .padding(.horizontal, 17).frame(height: 36)
+                                .background(Capsule().fill(tab == t ? Theme.accent : .clear))
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(tab == t ? .isSelected : [])
                     }
                 }
+                .padding(3)
+                .background(Capsule().fill(Theme.chip))
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 50)
+        .frame(height: 56)
         .background(Theme.rib)
+    }
+
+    private func bar(_ symbol: String, _ label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .regular))
+                .frame(width: 42, height: 42)
+                .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.selb : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

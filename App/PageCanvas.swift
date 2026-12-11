@@ -6,10 +6,10 @@ import ShadowCore
 // MARK: - look
 
 enum PageTheme {
-    /// page colour of the night theme (#101012)
-    static let paper = UIColor(red: 16 / 255, green: 16 / 255, blue: 18 / 255, alpha: 1)
+    /// a page with no colour of its own (follows the chosen look)
+    static var paper: UIColor { UIColor(rgb: ThemeStore.shared.palette.paper) }
     /// around the board
-    static let desk = UIColor(red: 5 / 255, green: 5 / 255, blue: 6 / 255, alpha: 1)
+    static var desk: UIColor { UIColor(rgb: ThemeStore.shared.palette.desk) }
     static let inkOnDark = InkConvert.color(hex: "#f2f2f2")!
     static let inkOnLight = InkConvert.color(hex: "#191919")!
     static let guide = UIColor(red: 212 / 255, green: 167 / 255, blue: 44 / 255, alpha: 1)
@@ -238,8 +238,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     static func autoInk(for paper: [String: JSON]) -> UIColor {
-        if let bg = paper["bg"]?.string, Paper.lightness(bg) > 0.5 { return PageTheme.inkOnLight }
-        return PageTheme.inkOnDark
+        if let bg = paper["bg"]?.string, InkConvert.color(hex: bg) != nil { return Paper.lightness(bg) > 0.5 ? PageTheme.inkOnLight : PageTheme.inkOnDark }
+        // no page colour: the look's own page (white in Light)
+        return PageTheme.paper.lightness > 0.5 ? PageTheme.inkOnLight : PageTheme.inkOnDark
     }
 
     override func layoutSubviews() {

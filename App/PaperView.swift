@@ -20,6 +20,8 @@ final class PaperView: UIView {
     }
 
     private var printStyle: PrintStyle?
+    /// text is dark on light pages
+    private var lightPage = false
 
     func build(doc: Doc, geometry g: PageGeometry, store: FileStore, print: PrintStyle? = nil) {
         printStyle = print
@@ -30,6 +32,7 @@ final class PaperView: UIView {
         bounds = CGRect(x: 0, y: 0, width: g.width, height: g.height)
         layer.position = .zero
         let paperColor: UIColor = doc.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
+        lightPage = paperColor.lightness > 0.5
         if let p = print {
             backgroundColor = p.part == .over ? .clear : (p.white ? .white : paperColor)
             if p.part == .under {
@@ -177,7 +180,7 @@ final class PaperView: UIView {
             let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
             let l = UILabel()
             l.numberOfLines = 0
-            var text = RichText.attributed(html)
+            var text = RichText.attributed(html, lightPage: lightPage)
             if printStyle?.white == true { text = Self.forWhitePaper(text) }
             l.attributedText = text
             let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))

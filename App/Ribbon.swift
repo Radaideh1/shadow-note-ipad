@@ -75,9 +75,7 @@ struct Ribbon: View {
         Sep()
         ForEach(editor.pens) { pen in
             tool(.ink(pen.id), editor.name(of: pen)) {
-                Image(systemName: pen.highlighter ? "highlighter" : "pencil.tip")
-                    .font(.system(size: pen.highlighter ? 20 : 22, weight: .semibold))
-                    .foregroundStyle(swatch(pen.color))
+                PenPicture(highlighter: pen.highlighter, color: swatch(pen.color), raised: editor.tool == .ink(pen.id))
             }
             .popover(isPresented: Binding(get: { editingPen == pen.id }, set: { if !$0 { editingPen = nil } })) {
                 PenEditor(penId: pen.id).environment(editor)
@@ -183,7 +181,10 @@ struct Ribbon: View {
         }
     }
 
-    private func swatch(_ hex: String) -> Color { hex == "auto" ? Color(white: 0.95) : (Color(hex: hex) ?? .white) }
+    /// "auto" is the paper's ink: light on dark pages, dark on light ones
+    private func swatch(_ hex: String) -> Color {
+        hex == "auto" ? (PageTheme.paper.lightness > 0.5 ? Color(rgb: 0x2a2a2e) : Color(white: 0.95)) : (Color(hex: hex) ?? .white)
+    }
 
     @ViewBuilder private func check(_ title: String, _ on: Bool) -> some View {
         if on { Label(title, systemImage: "checkmark") } else { Text(title) }
@@ -201,6 +202,28 @@ struct Ribbon: View {
 }
 
 /// What a ribbon button looks like.
+/// A pen or highlighter from the pictures, in its colour; the one in your hand stands up a little.
+struct PenPicture: View {
+    let highlighter: Bool
+    let color: Color
+    let raised: Bool
+
+    var body: some View {
+        Image(highlighter ? ShadowIcon.highlighter.rawValue : ShadowIcon.pen.rawValue)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .colorMultiply(color)
+            .frame(width: 17)
+            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+            .offset(y: raised ? 6 : 14)
+            .frame(width: 44, height: 44, alignment: .top)
+            .clipped()
+            .animation(.snappy(duration: 0.18), value: raised)
+            .accessibilityHidden(true)
+    }
+}
+
 struct RibbonFace: View {
     let symbol: String
     let label: String

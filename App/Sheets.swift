@@ -5,11 +5,44 @@ import ShadowCore
 struct SettingsView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var theme = ThemeStore.shared
 
     var body: some View {
         @Bindable var model = model
         NavigationStack {
             Form {
+                Section {
+                    HStack(spacing: 14) {
+                        ForEach(ThemeMode.allCases) { m in
+                            ThemeCard(mode: m, on: theme.mode == m) { withAnimation(.easeInOut(duration: 0.2)) { theme.setMode(m) } }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Accent colour")
+                        HStack(spacing: 10) {
+                            ForEach(ThemeStore.accents, id: \.hex) { a in
+                                Button { theme.setAccent(a.hex) } label: {
+                                    Circle().fill(Color(hex: a.hex) ?? .gray)
+                                        .frame(width: 30, height: 30)
+                                        .overlay(Circle().stroke(Color.primary.opacity(theme.accentHex == a.hex ? 0.9 : 0), lineWidth: 2.5).padding(-4))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(a.name)
+                                .accessibilityAddTraits(theme.accentHex == a.hex ? .isSelected : [])
+                            }
+                            ColorPicker("Custom accent colour", selection: Binding(get: { Theme.accent }, set: { theme.setAccent($0.hexString) }),
+                                        supportsOpacity: false)
+                                .labelsHidden()
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("Pages without a colour of their own follow the look: white in Light, black in Black & grey. Ink in the paper's colour changes with it.")
+                }
+
                 Section {
                     TextField("my-pc.tailnet.ts.net", text: $model.serverAddress)
                         .textInputAutocapitalization(.never)
@@ -48,10 +81,50 @@ struct SettingsView: View {
                     Text("Every page is its own file in that folder, so your notes stay yours even without this app.")
                 }
             }
-            .navigationTitle("Sync and settings")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+/// A small picture of a look: top bar, side pane and a ruled page with some ink.
+private struct ThemeCard: View {
+    let mode: ThemeMode
+    let on: Bool
+    let pick: () -> Void
+
+    var body: some View {
+        let p = Palette.of(mode)
+        Button(action: pick) {
+            VStack(spacing: 7) {
+                VStack(spacing: 0) {
+                    Rectangle().fill(Color(rgb: p.rib)).frame(height: 12)
+                        .overlay(Capsule().fill(Theme.accent).frame(width: 22, height: 6))
+                    HStack(spacing: 0) {
+                        Rectangle().fill(Color(rgb: p.pane)).frame(width: 26)
+                        ZStack {
+                            Rectangle().fill(Color(rgb: p.paper))
+                            VStack(spacing: 9) {
+                                ForEach(0..<4, id: \.self) { _ in Rectangle().fill(Color(rgb: 0x4f8ff7).opacity(0.35)).frame(height: 1) }
+                            }
+                            .padding(.horizontal, 6)
+                            Path { path in
+                                path.move(to: CGPoint(x: 12, y: 30)); path.addCurve(to: CGPoint(x: 60, y: 26), control1: CGPoint(x: 26, y: 14), control2: CGPoint(x: 40, y: 42))
+                            }
+                            .stroke(Color(rgb: p.paper == 0xffffff ? 0x1d1d1f : 0xf2f2f2), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        }
+                    }
+                }
+                .frame(width: 104, height: 70)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(on ? Theme.accent : Color.secondary.opacity(0.35), lineWidth: on ? 2.5 : 1))
+                Text(mode.label).font(.system(size: 13, weight: on ? .semibold : .regular))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(mode.label)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

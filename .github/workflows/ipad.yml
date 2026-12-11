@@ -58,7 +58,7 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           sleep 25
           xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
-            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -retry-tests-on-failure -test-iterations 2 -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 300
+            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -retry-tests-on-failure -test-iterations 2 -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET|SHOT\\|" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 1500
 
       - name: Crash reports (if the app crashed)
         if: always()
