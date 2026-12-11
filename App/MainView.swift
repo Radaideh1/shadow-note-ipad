@@ -49,7 +49,8 @@ struct MainView: View {
         .sheet(isPresented: $ui.showBin) { RecycleBinView() }
         .sheet(isPresented: $exporting) {
             let t = openPage?.title ?? ""
-            ExportSheet(title: t.isEmpty ? "Untitled page" : t)
+            // a sheet does not get the views' environment by itself
+            ExportSheet(title: t.isEmpty ? "Untitled page" : t).environment(editor)
         }
         .sheet(item: $ui.moving) { ref in if let it = model.item(ref.id) { MoveView(item: it) } }
         .alert("Rename", isPresented: Binding(get: { ui.renaming != nil }, set: { if !$0 { ui.renaming = nil } })) {
