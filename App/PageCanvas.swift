@@ -465,7 +465,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// PencilKit's tap recognizers (on the canvas and its inner views) wait for the title tap to fail.
     private func letTitleTapGoFirst() {
         func walk(_ v: UIView) {
-            for r in v.gestureRecognizers ?? [] where r is UITapGestureRecognizer && r !== titleTap && !tapsWaiting.contains(ObjectIdentifier(r)) {
+            for r in v.gestureRecognizers ?? [] where r !== titleTap && !tapsWaiting.contains(ObjectIdentifier(r))
+                && (r is UITapGestureRecognizer || String(describing: type(of: r)).contains("Tap")) {
                 r.require(toFail: titleTap)
                 tapsWaiting.insert(ObjectIdentifier(r))
             }
