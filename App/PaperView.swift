@@ -6,7 +6,6 @@ import ShadowCore
 /// Rule lines, A4 guides, PDF pages, pictures and text, in page units; scaled with the canvas.
 final class PaperView: UIView {
     private var labels: [UILabel] = []
-    private var guideTexts: [CATextLayer] = []
     /// the PDF pages (pictures come and go as you scroll)
     let pdf = PDFPageLayers()
 
@@ -100,7 +99,7 @@ final class PaperView: UIView {
         printStyle = print
         subviews.forEach { $0.removeFromSuperview() }
         layer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        labels.removeAll(); guideTexts.removeAll()
+        labels.removeAll()
 
         bounds = CGRect(x: 0, y: 0, width: g.width, height: g.height)
         layer.position = .zero
@@ -121,8 +120,11 @@ final class PaperView: UIView {
         backgroundColor = paperColor
 
         if !g.isPDF {
-            addRules(doc: doc, geometry: g)
-            if doc.paper["a4"]?.truthy == true { addGuides(g) }
+            // on screen: rules and A4 guides in tiles (cheap to zoom and scroll); the margin line stays a layer
+            if let spec = PaperLinesView.spec(doc: doc, geometry: g, guideColor: PageTheme.guide) {
+                addSubview(PaperLinesView(frame: bounds, spec: spec))
+            }
+            addMargin(doc: doc, geometry: g)
         }
         addPDFPages(g, store: store)
         addSubview(imageLayer)
@@ -162,7 +164,6 @@ final class PaperView: UIView {
         zoomScale = z
         let s = min(max(z, 1), 4) * UIScreen.main.scale
         for l in labels where l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
-        for t in guideTexts { t.contentsScale = s }
         for case let v as TemplateView in imageLayer.subviews { v.render(zoom: z) }
     }
 
@@ -194,45 +195,18 @@ final class PaperView: UIView {
         }
         shape.path = path
         layer.addSublayer(shape)
+        addMargin(doc: doc, geometry: g)
+    }
 
-        if rule.kind == .lines, doc.paper["margin"]?.bool != false, doc.paper["a4"]?.truthy != true {
+    /// The red margin line of lined paper (not with A4 guides, which have their own margins).
+    private func addMargin(doc: Doc, geometry g: PageGeometry) {
+        let H = CGFloat(g.height)
+        if Paper.rule(doc.paper["rule"]?.string).kind == .lines, doc.paper["margin"]?.bool != false, doc.paper["a4"]?.truthy != true {
             let m = CALayer()
             m.frame = CGRect(x: 52, y: 0, width: 1.5, height: H)
             m.backgroundColor = UIColor(red: 229 / 255, green: 83 / 255, blue: 75 / 255, alpha: 0.5).cgColor
             layer.addSublayer(m)
         }
-    }
-
-    private func addGuides(_ g: PageGeometry) {
-        let pw = CGFloat(g.cellWidth), ph = CGFloat(g.cellHeight)
-        let cells = CGMutablePath(), margins = CGMutablePath()
-        for c in 0..<g.columns {
-            for r in 0..<g.rows {
-                let x = CGFloat(c) * pw, y = CGFloat(r) * ph
-                cells.addRect(CGRect(x: x + 0.5, y: y + 0.5, width: pw - 1, height: ph - 1))
-                margins.addRect(CGRect(x: x + 96, y: y + 48, width: pw - 192, height: ph - 96))
-                let t = CATextLayer()
-                t.string = "A4 · \(g.cellNumber(column: c, row: r))"
-                t.fontSize = 12
-                t.font = UIFont.systemFont(ofSize: 12, weight: .medium)
-                t.foregroundColor = PageTheme.guide.withAlphaComponent(0.6).cgColor
-                t.alignmentMode = .right
-                t.frame = CGRect(x: x + pw - 14 - 120, y: y + ph - 28, width: 120, height: 16)
-                t.contentsScale = UIScreen.main.scale
-                layer.addSublayer(t)
-                guideTexts.append(t)
-            }
-        }
-        let a = CAShapeLayer()
-        a.path = cells; a.fillColor = nil; a.lineWidth = 1.5
-        a.strokeColor = PageTheme.guide.withAlphaComponent(0.55).cgColor
-        a.lineDashPattern = [9, 7]
-        layer.addSublayer(a)
-        let m = CAShapeLayer()
-        m.path = margins; m.fillColor = nil; m.lineWidth = 1
-        m.strokeColor = PageTheme.guide.withAlphaComponent(0.35).cgColor
-        m.lineDashPattern = [2, 6]
-        layer.addSublayer(m)
     }
 
     private func addPDFPages(_ g: PageGeometry, store: FileStore) {

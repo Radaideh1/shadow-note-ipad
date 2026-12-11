@@ -134,3 +134,10 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 - ☑ Tests: renderer (every web template, paths, arcs, text, nested templates), library doc, picture geometry;
   simulator test of the whole flow; CI warms the simulator and retries once if its test runner can't start
 - ☐ Next: text and image editing (step 4)
+
+## Speed on well-used pages (in progress)
+- ◐ Rule lines and A4 guides drawn in tiles (only where you look, sharper as you zoom): no more redrawing the
+  whole dashed board on every zoom/scroll frame; the "A4 · n" numbers no longer jump or fade after a zoom
+- ◐ Less work after each stroke (the page's stroke list is read once; highlight check without building strings)
+- ◐ Test: "Busy page" (4 sheets, ~2000 strokes) — zoom, scroll, write; stall meter in test mode (`BUSY STALL` lines)
+- ☐ Check on the iPad; if writing still lags, measure saving (whole-drawing convert on the main thread) next

@@ -63,6 +63,15 @@ final class LibraryModel {
                      Stroke(tool: .hl, color: "#ffe14d", width: 18, points: [110, 178, 0.5, 400, 178, 0.5])]
         try? lib.saveLocal(d)
 
+        // a well-used page: 4 A4 sheets full of handwriting (for the lag test)
+        // (in its own section, so the other tests' pages and "next page" stay as they were)
+        if let busySec = try? lib.add(.section, under: book.id, title: "Busy week"),
+           let busy = try? lib.add(.page, under: busySec.id, title: "Busy page"), var b = lib.doc(busy.id) {
+            b.raw["paper"] = .object(["rule": "lines-college", "color": "blue", "a4": true, "orient": "p", "margin": true, "bg": .null])
+            b.strokes = busyStrokes()
+            try? lib.saveLocal(b)
+        }
+
         // a 40-page PDF with big page numbers and busy content, like lecture slides
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
             for n in 1...40 {
@@ -83,6 +92,39 @@ final class LibraryModel {
                 _ = try? lib.addPDFPage(under: sec.id, name: "Test PDF", fileId: id, pages: info.pages)
             }
         }
+    }
+
+    /// Made-up handwriting over A4 sheets 1, 2, 4 and 5 (two strokes per word, ~2000 strokes) and a few highlights.
+    static func busyStrokes() -> [Stroke] {
+        var out: [Stroke] = []
+        let pw = Paper.a4Width, ph = Paper.a4Height
+        for (c, r) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let ox = Double(c) * pw, oy = Double(r) * ph
+            var line = 0
+            var y = 150.0
+            while y < ph - 60 {
+                var x = 110.0
+                while x < pw - 110 {
+                    for part in 0..<2 {
+                        var pts: [Double] = []
+                        for k in 0..<24 {
+                            let t = Double(k)
+                            pts += [ox + x + Double(part) * 26 + t * 1.1,
+                                    oy + y - 10 + 10 * sin(t * 0.9 + Double(line + part)),
+                                    0.3 + 0.4 * abs(sin(t * 0.37))]
+                        }
+                        out.append(Stroke(tool: .pen, color: "auto", width: 2.5, points: pts))
+                    }
+                    x += 66
+                }
+                if line % 6 == 2 {
+                    out.append(Stroke(tool: .hl, color: "#ffe14d", width: 18, points: [ox + 105, oy + y - 8, 0.5, ox + pw - 110, oy + y - 8, 0.5]))
+                }
+                line += 1
+                y += 32
+            }
+        }
+        return out
     }
 
     /// "Always create pages like this": new pages start with this paper.

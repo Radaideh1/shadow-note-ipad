@@ -407,6 +407,76 @@ final class SmokeTests: XCTestCase {
         }
     }
 
+    /// A well-used page (4 A4 sheets of handwriting, A4 guides on) stays smooth: zooming, scrolling and
+    /// writing never block the screen. The stall numbers are printed as "BUSY STALL" lines to compare runs.
+    func testBusyPageStaysSmooth() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
+
+        let section = app.staticTexts["Busy week"]
+        XCTAssertTrue(section.waitForExistence(timeout: 20), "the book pane should list the busy section")
+        section.tap()
+        let item = app.staticTexts["Busy page"]
+        XCTAssertTrue(item.waitForExistence(timeout: 10), "the busy section should list its page")
+        let opened = Date()
+        item.tap()
+
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15), "the page canvas should appear")
+        expectation(for: NSPredicate(format: "value ENDSWITH ' strokes' AND NOT (value BEGINSWITH '0 ')"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 30)
+        let strokes = Int((canvas.value as? String ?? "").components(separatedBy: " ").first ?? "") ?? 0
+        print("BUSY STALL: page with \(strokes) strokes open after \(Int(Date().timeIntervalSince(opened) * 1000)) ms (includes UI test overhead)")
+        XCTAssertGreaterThan(strokes, 1500, "the busy page has its handwriting")
+
+        let meter = app.buttons["stallMeter"].firstMatch
+        XCTAssertTrue(meter.waitForExistence(timeout: 5), "the stall meter is there in test mode")
+        func stall(_ why: String) -> Int {
+            sleep(1) // the meter updates 5 times a second
+            let ms = Int((meter.value as? String ?? "").components(separatedBy: "stall ").last ?? "") ?? -1
+            print("BUSY STALL \(why): \(ms) ms")
+            return ms
+        }
+        _ = stall("opening")
+        Self.shot(app, "busy page")
+
+        // zoom in and out, and scroll around the sheets (the finger scrolls while finger drawing is off)
+        meter.tap()
+        canvas.pinch(withScale: 2.5, velocity: 1.5)
+        canvas.pinch(withScale: 0.6, velocity: -1.5)
+        canvas.pinch(withScale: 3, velocity: 2)
+        Self.shot(app, "busy zoomed in")
+        for _ in 0..<2 { canvas.swipeUp(); canvas.swipeLeft() }
+        for _ in 0..<2 { canvas.swipeDown(); canvas.swipeRight() }
+        canvas.pinch(withScale: 0.3, velocity: -2)
+        // (the CI simulator is slow; a real freeze is seconds)
+        XCTAssertLessThan(stall("zoom and scroll"), 2000, "zooming and scrolling must not freeze the page")
+        Self.shot(app, "busy zoomed out")
+
+        // write a few lines: each one is checked, saved and its highlights refreshed
+        app.buttons["Draw"].tap()
+        let finger = app.buttons["Finger draws"]
+        XCTAssertTrue(finger.waitForExistence(timeout: 5), "the Draw tab should be open")
+        finger.tap()
+        expectation(for: NSPredicate(format: "label == %@", "Page, finger drawing"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 5)
+        meter.tap()
+        for k in 0..<5 {
+            let y = 0.3 + Double(k) * 0.08
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y))
+                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: y + 0.03)))
+        }
+        expectation(for: NSPredicate(format: "value == %@", "\(strokes + 5) strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 15)
+        sleep(2) // the page saves 1.2 s after the last stroke
+        XCTAssertLessThan(stall("writing and saving"), 2000, "writing and saving must not freeze the page")
+        Self.shot(app, "busy written")
+
+        finger.tap()
+        expectation(for: NSPredicate(format: "label == %@", "Page"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 5)
+    }
+
     /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.
     func testPDFIsFastAndRemembersPages() throws {
         XCUIDevice.shared.orientation = .landscapeLeft

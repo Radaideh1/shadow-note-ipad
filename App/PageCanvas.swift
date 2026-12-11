@@ -104,7 +104,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var lastRevision = -1
     private var saveWork: DispatchWorkItem?
     /// the drawing as it was after the last change we saw (to find the stroke just made)
-    private var lastDrawing = PKDrawing()
+    private var lastDrawing = PKDrawing() { didSet { lastStrokeCount = nil } }
+    /// `lastDrawing.strokes.count`, when known (set right after `lastDrawing` in the change handler)
+    private var lastStrokeCount: Int?
     /// a small dot made while the tool wheel opened is taken away until this time
     private var wheelGuardUntil = Date.distantPast
     private var wheel: ToolWheel?
@@ -167,7 +169,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var headTitle = ""
     private var headCreated: Double = 0
     var onTitle: ((String) -> Void)?
-    private var highlightSignature = ""
+    private var highlightSignature: Int?
     private var previewRound = 0
     private var lastStrokeAt = Date.distantPast
     private var rotatingRuler = false
@@ -267,6 +269,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         a11y.accessibilityIdentifier = "pageCanvas"
         a11y.accessibilityLabel = "Page"
         insertSubview(a11y, aboveSubview: canvas)
+        if Self.uiTest { addStallMeter() }
         canvas.accessibilityElementsHidden = true
     }
 
@@ -419,6 +422,26 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     private static let uiTest = ProcessInfo.processInfo.arguments.contains("-uitest")
+
+    /// For the tests (`-uitest` only): a tiny button in the bottom-left corner whose value is the longest
+    /// main-thread stall so far ("stall N"); tapping it starts the count again.
+    private func addStallMeter() {
+        let b = UIButton(type: .custom)
+        b.frame = CGRect(x: 0, y: bounds.height - 30, width: 30, height: 30)
+        b.autoresizingMask = [.flexibleTopMargin, .flexibleRightMargin]
+        b.backgroundColor = UIColor.red.withAlphaComponent(0.05)
+        b.isAccessibilityElement = true
+        b.accessibilityIdentifier = "stallMeter"
+        b.accessibilityLabel = "Stall meter"
+        b.addAction(UIAction { _ in HangWatch.reset() }, for: .touchUpInside)
+        addSubview(b)
+        let t = Timer(timeInterval: 0.2, repeats: true) { [weak b] timer in
+            guard let b else { timer.invalidate(); return }
+            let v = "stall \(HangWatch.maxMs)"
+            if b.accessibilityValue != v { b.accessibilityValue = v }
+        }
+        RunLoop.main.add(t, forMode: .common)
+    }
 
     private func pdfShown(reset: Bool) {
         if reset && Self.uiTest { HangWatch.reset() }
@@ -626,10 +649,17 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     // MARK: highlighter layer
 
     /// Draw the highlighter strokes in the highlight layer (one even layer, under the writing).
-    private func refreshHighlights(force: Bool = false) {
-        let marks = canvas.drawing.strokes.filter { $0.ink.inkType == .marker }
-        var sig = "\(marks.count)"
-        for m in marks { let b = m.renderBounds; sig += String(format: "|%.1f,%.1f,%.1f,%.1f", b.minX, b.minY, b.width, b.height) }
+    /// `strokes`: the drawing's strokes when the caller already has them (reading them is O(n) each time).
+    private func refreshHighlights(force: Bool = false, strokes: [PKStroke]? = nil) {
+        let marks = (strokes ?? canvas.drawing.strokes).filter { $0.ink.inkType == .marker }
+        // a cheap fingerprint of the highlighters (count, places, cut by the eraser) instead of a long string
+        var h = Hasher()
+        h.combine(marks.count)
+        for m in marks {
+            let b = m.renderBounds
+            h.combine(b.minX); h.combine(b.minY); h.combine(b.width); h.combine(b.height); h.combine(m.mask == nil)
+        }
+        let sig = h.finalize()
         paper.previewHighlight(nil, color: .clear, width: 1)
         guard force || sig != highlightSignature else { return }
         highlightSignature = sig
@@ -828,15 +858,19 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         let before = lastDrawing
         let now = canvas.drawing
+        // the stroke lists are read once here: each read builds an array of every stroke on the page
+        let strokes = now.strokes
+        let beforeCount = lastStrokeCount ?? before.strokes.count
         lastDrawing = now
-        refreshHighlights()
+        lastStrokeCount = strokes.count
+        refreshHighlights(strokes: strokes)
         guard !loading else { return }
-        if now.strokes.count > before.strokes.count { lastStrokeAt = Date() }
-        if now.strokes.count == before.strokes.count + 1, let stroke = now.strokes.last,
+        if strokes.count > beforeCount { lastStrokeAt = Date() }
+        if strokes.count == beforeCount + 1, let stroke = strokes.last,
            afterNewStroke(stroke, before: before) {
             return // the drawing was replaced, which reports the change again
         }
-        markChanged()
+        markChanged(strokeCount: strokes.count)
     }
 
     /// Straighten, snap to the ruler, scribble out or drop a stray dot. True when it replaced the drawing.
@@ -1109,9 +1143,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     // MARK: saving
 
-    private func markChanged() {
+    private func markChanged(strokeCount: Int? = nil) {
         dirty = true
-        updateAccessibility()
+        updateAccessibility(strokeCount: strokeCount)
         saveWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.saveNow() }
         saveWork = w
@@ -1137,9 +1171,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     /// For VoiceOver and the automatic tests: how many strokes the page has.
-    private func updateAccessibility() {
+    private func updateAccessibility(strokeCount: Int? = nil) {
         let pics = doc?.images.count ?? 0
-        a11y.accessibilityValue = "\(canvas.drawing.strokes.count) strokes" + (pics > 0 ? ", \(pics) picture\(pics == 1 ? "" : "s")" : "")
+        a11y.accessibilityValue = "\(strokeCount ?? canvas.drawing.strokes.count) strokes" + (pics > 0 ? ", \(pics) picture\(pics == 1 ? "" : "s")" : "")
     }
 
     // MARK: zoom and scroll
