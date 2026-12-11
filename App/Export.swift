@@ -14,6 +14,7 @@ enum PageExporter {
     static func pdf(doc: Doc, geometry g: PageGeometry, auto: UIColor, store: FileStore, title: String,
                     options: Options, progress: (Int, Int) -> Void) async -> Data? {
         let cells = g.exportCells(doc: doc)
+        NSLog("SNExport: start, %d sheets", cells.count)
         guard !cells.isEmpty else { return nil }
         let under = PaperView(), over = PaperView()
         under.build(doc: doc, geometry: g, store: store, print: .init(part: .under, white: options.white, rules: options.rules))
@@ -41,8 +42,13 @@ enum PageExporter {
             ctx.clip(to: cell)
             UIGraphicsPushContext(ctx)
 
-            // 1 paper and rule lines
-            under.layer.render(in: ctx)
+            NSLog("SNExport: sheet %d of %d", n + 1, cells.count)
+            // 1 paper (just this sheet) and, on ordinary pages, rule lines
+            ctx.setFillColor((under.backgroundColor ?? .white).cgColor)
+            ctx.fill(cell)
+            if !g.isPDF, options.rules, under.layer.sublayers?.isEmpty == false {
+                for l in under.layer.sublayers ?? [] { l.render(in: ctx) }
+            }
             // 2 PDF pages, vector
             for r in g.pdfPages {
                 let rect = CGRect(x: r.x, y: r.y, width: r.w, height: r.h)
@@ -58,8 +64,12 @@ enum PageExporter {
                 ctx.restoreGState()
             }
             // 3 pictures and text (only what is on this sheet)
-            for v in over.subviews { v.isHidden = !v.frame.intersects(cell) }
-            over.layer.render(in: ctx)
+            for v in over.subviews where v.frame.intersects(cell) {
+                ctx.saveGState()
+                ctx.translateBy(x: v.frame.minX, y: v.frame.minY)
+                v.layer.render(in: ctx)
+                ctx.restoreGState()
+            }
             // 4 ink, as vector lines (sharp at any size, like the web export)
             drawInk(doc.strokes, in: ctx, cell: cell, white: options.white, auto: auto)
 
@@ -70,6 +80,7 @@ enum PageExporter {
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
         ctx.closePDF()
+        NSLog("SNExport: done, %d bytes", data.length)
         return data as Data
     }
 

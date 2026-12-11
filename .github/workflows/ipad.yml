@@ -54,11 +54,13 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if 'iPad' in x['name']))")
           echo "Simulator: $UDID"
           xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
-            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 300
+            -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|EXPORT SHEET" | grep -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tail -n 300
 
       - name: Crash reports (if the app crashed)
         if: always()
         run: |
+          echo "---- app log (export steps, errors) ----"
+          xcrun simctl spawn booted log show --style compact --last 90m --predicate 'process == "ShadowNote" AND (eventMessage CONTAINS "SNExport" OR eventMessage CONTAINS "Fatal" OR messageType == fault)' 2>/dev/null | tail -n 60 || true
           mkdir -p diag
           xcrun xcresulttool export diagnostics --path SmokeTest.xcresult --output-path diag >/dev/null 2>&1 || true
           find diag ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices -iname '*ShadowNote*.ips' -mmin -180 2>/dev/null > ips.txt || true
