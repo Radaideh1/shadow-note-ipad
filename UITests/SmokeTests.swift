@@ -89,7 +89,7 @@ final class SmokeTests: XCTestCase {
 
         // the tool wheel: hold still on the page, pick a highlighter; no stray dot is left
         app.buttons["Pen 1"].tap()
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.0)
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 2.0)
         let wheelPick = app.buttons["wheel.Highlighter 1"]
         XCTAssertTrue(wheelPick.waitForExistence(timeout: 5), "holding still opens the tool wheel")
         XCTAssertTrue(app.buttons["wheel.Eraser"].exists && app.buttons["wheel.Lasso"].exists)

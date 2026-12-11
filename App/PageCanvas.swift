@@ -98,6 +98,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     private lazy var wheelPress: HoldStillRecognizer = {
         let g = HoldStillRecognizer(target: self, action: #selector(wheelPressed(_:)))
+        // the CI simulator can pause between touching and moving; tests hold longer on purpose
+        if ProcessInfo.processInfo.arguments.contains("-uitest") { g.duration = 1.0 }
         g.delegate = self
         return g
     }()

@@ -59,9 +59,15 @@ jobs:
       - name: Crash reports (if the app crashed)
         if: always()
         run: |
+          mkdir -p diag
+          xcrun xcresulttool export diagnostics --path SmokeTest.xcresult --output-path diag >/dev/null 2>&1 || true
+          find diag ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices -iname '*ShadowNote*.ips' -mmin -180 2>/dev/null > ips.txt || true
+          find diag -iname '*.crash' -o -iname '*.ips' 2>/dev/null >> ips.txt || true
+          sort -u ips.txt -o ips.txt
           python3 - <<'PY'
           import glob, json, os
-          files = sorted(glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/ShadowNote*')), key=os.path.getmtime)
+          files = [l.strip() for l in open('ips.txt') if l.strip()]
+          files = sorted(set(files), key=os.path.getmtime)
           print(f"{len(files)} crash report(s)")
           for f in files[-2:]:
               print("====", os.path.basename(f))
