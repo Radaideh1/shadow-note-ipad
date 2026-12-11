@@ -163,6 +163,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var pictureStart: PictureBox?
     private var livePicture: PictureBox?
     private var pickView: TemplatePickView?
+    private var pictureTouchIsPencil = false
     private var headTitle = ""
     private var headCreated: Double = 0
     var onTitle: ((String) -> Void)?
@@ -526,7 +527,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             return PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(CGPoint(x: loc.x / z, y: loc.y / z))
         }
         if g === pictureTap {
-            guard !reading, pickView == nil else { return false }
+            // the pen only chooses pictures with the lasso (otherwise it writes on them); a finger chooses them
+            // unless it is drawing
+            let lasso = setup?.tool == .lasso
+            guard !reading, pickView == nil, pictureTouchIsPencil ? lasso : (!fingerDraws || lasso) else { return false }
             return selectedPicture != nil || pictureAt(pagePoint(g.location(in: self))) != nil
         }
         return super.gestureRecognizerShouldBegin(g)
@@ -535,9 +539,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// PencilKit's tap recognizers (on the canvas and its inner views) wait for the title tap to fail.
     private func letTitleTapGoFirst() {
         func walk(_ v: UIView) {
-            for r in v.gestureRecognizers ?? [] where r !== titleTap && !tapsWaiting.contains(ObjectIdentifier(r))
+            for r in v.gestureRecognizers ?? [] where r !== titleTap && r !== pictureTap && !tapsWaiting.contains(ObjectIdentifier(r))
                 && (r is UITapGestureRecognizer || String(describing: type(of: r)).contains("Tap")) {
                 r.require(toFail: titleTap)
+                // a tap on a picture chooses it, without PencilKit's "Select All / Insert Space" menu
+                r.require(toFail: pictureTap)
                 tapsWaiting.insert(ObjectIdentifier(r))
             }
             for sub in v.subviews where !(sub is PaperView) { walk(sub) }
@@ -762,12 +768,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if isRulerGesture(g) { return ruler.contains(touch.location(in: self), in: self) }
-        if g === pictureTap {
-            // the pen only chooses pictures with the lasso (otherwise it writes on them); a finger chooses them
-            // unless it is drawing
-            let lasso = setup?.tool == .lasso
-            return touch.type == .pencil ? lasso : (!fingerDraws || lasso)
-        }
+        if g === pictureTap { pictureTouchIsPencil = touch.type == .pencil; return true }
         return true
     }
 

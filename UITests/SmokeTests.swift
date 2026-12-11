@@ -313,6 +313,7 @@ final class SmokeTests: XCTestCase {
         middle.tap()
         let turn = app.buttons["Rotate right"]
         XCTAssertTrue(turn.waitForExistence(timeout: 5), "tapping a template chooses it")
+        XCTAssertFalse(app.menuItems["Insert Space"].exists || app.buttons["Insert Space"].exists, "no PencilKit menu on a picture tap")
         Self.shot(app, "template-chosen")
         turn.tap()
         sleep(1)
