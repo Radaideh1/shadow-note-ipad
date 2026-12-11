@@ -108,3 +108,10 @@ Legend: ☐ to do · ◐ in progress · ☑ done
   in the ribbon and tool wheel; SHADOW NOTE cover as app icon and in the bags column
 - ☑ + Section / + Page / + PDF at the bottom of the sections column
 - ☐ Next: split screen (two pages side by side, iPad multi-window)
+
+## Page and tools polish (done)
+- ☑ Page title + date at the top of the page like the web (tap to type; Scribble works)
+- ☑ Highlighter: one even layer under the writing (no darker overlaps), lighter; export matches
+- ☑ Rule lines / Page colour windows like the web, "Always create pages like this"
+- ☑ Undo/redo fixed on the left of the ribbon; undo keeps 200 steps per page
+- ☑ Hold a pen and drag it to reorder; ruler turning handle; sync cloud shows its status
