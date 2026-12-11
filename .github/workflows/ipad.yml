@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +47,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -n 80
 
       - name: Open the app in the iPad simulator and write on a page
+        timeout-minutes: 45
         if: always()
         run: |
           set -o pipefail
