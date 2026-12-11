@@ -415,8 +415,9 @@ final class SmokeTests: XCTestCase {
 
         let section = app.staticTexts["Busy week"]
         XCTAssertTrue(section.waitForExistence(timeout: 20), "the book pane should list the busy section")
-        section.tap()
+        // sections open and close with a tap: only tap it when its pages are not showing
         let item = app.staticTexts["Busy page"]
+        if !item.waitForExistence(timeout: 5) { section.tap() }
         XCTAssertTrue(item.waitForExistence(timeout: 10), "the busy section should list its page")
         let opened = Date()
         item.tap()
