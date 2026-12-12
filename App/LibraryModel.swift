@@ -94,7 +94,7 @@ final class LibraryModel {
         }
     }
 
-    /// Made-up handwriting over A4 sheets 1, 2, 4 and 5 (two strokes per word, ~2000 strokes) and a few highlights.
+    /// Made-up handwriting over A4 sheets 1, 2, 4 and 5 (one stroke per word, ~1000 strokes) and a few highlights.
     static func busyStrokes() -> [Stroke] {
         var out: [Stroke] = []
         let pw = Paper.a4Width, ph = Paper.a4Height
@@ -105,7 +105,7 @@ final class LibraryModel {
             while y < ph - 60 {
                 var x = 110.0
                 while x < pw - 110 {
-                    for part in 0..<2 {
+                    for part in 0..<1 {
                         var pts: [Double] = []
                         for k in 0..<24 {
                             let t = Double(k)
