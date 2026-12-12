@@ -52,7 +52,11 @@ struct MainView: View {
         .onAppear { chooseStart() }
         .onChange(of: bookId) { _, id in if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) } }
         .onChange(of: model.revision) { _, _ in if model.item(bookId) == nil || model.item(bookId)?.deleted == true { chooseStart() } }
-        .onChange(of: phase) { _, p in if p == .active { model.wake() } }
+        .onChange(of: phase) { _, p in
+            if p == .active { model.wake() }
+            // pages are saved as the app leaves the screen: send them before iOS pauses the app
+            if p == .background { DispatchQueue.main.async { model.pushNow() } }
+        }
         .sheet(isPresented: $ui.showSettings) { SettingsView() }
         .sheet(isPresented: $ui.showBin) { RecycleBinView() }
         .sheet(isPresented: $exporting) {

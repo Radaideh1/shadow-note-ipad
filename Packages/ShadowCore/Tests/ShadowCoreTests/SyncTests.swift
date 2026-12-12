@@ -306,4 +306,60 @@ final class SyncTests: XCTestCase {
         XCTAssertTrue(lib.deletedItems().isEmpty)
         XCTAssertEqual(lib.path(of: b1.id), ["Other", "One"])
     }
+
+    func testSavedPageStaysInMemory() throws {
+        let dir = newDir()
+        let lib = Library(store: try FileStore(root: dir))
+        var pages: [Item] = []
+        for i in 0..<10 { pages.append(try lib.add(.page, under: nil, title: "P\(i)")) }
+        var d = try XCTUnwrap(lib.doc(pages[0].id))
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3, points: [1, 2, 0.5, 3, 4, 0.5])]
+        var finished = false
+        lib.saveLocalInBackground(d) { _ in finished = true }
+        lib.finishWrites()
+        let end = Date().addingTimeInterval(5)
+        while !finished && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        XCTAssertTrue(finished)
+        // after its own save the open page is not read from disk again
+        XCTAssertEqual(lib.cachedDoc(pages[0].id)?.strokes.count, 1)
+        XCTAssertEqual(lib.store.loadDoc(id: pages[0].id)?.strokes.count, 1)
+        // saving many other pages lets the oldest one go (it is still on disk)
+        for p in pages.dropFirst() {
+            var x = try XCTUnwrap(lib.doc(p.id))
+            x.strokes = []
+            try lib.saveLocal(x)
+        }
+        XCTAssertNil(lib.cachedDoc(pages[0].id))
+        XCTAssertEqual(lib.doc(pages[0].id)?.strokes.count, 1)
+    }
+
+    func testMessagesMadeInTheBackgroundStayInOrderAndOnTheirConnection() throws {
+        final class Collect: SyncTransport {
+            var got: [String] = []
+            func send(_ text: String) { got.append(text) }
+        }
+        let lib = Library(store: try FileStore(root: newDir()))
+        let engine = SyncEngine(library: lib)
+        let t = Collect()
+        engine.transport = t
+        engine.encodeQueue = DispatchQueue(label: "test-encode")
+        func spin(until n: Int) {
+            let end = Date().addingTimeInterval(5)
+            while t.got.count < n && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        }
+        engine.opened(code: "1")
+        spin(until: 1)
+        engine.receive(#"{"t":"welcome","rev":0}"#)
+        _ = try lib.add(.page, under: nil, title: "P")
+        engine.push()
+        engine.closed()          // the connection drops before the push is written out
+        engine.opened(code: "2")
+        spin(until: 2)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let kinds = t.got.compactMap { try? JSON.parse(Data($0.utf8))["t"]?.string }
+        let codes = t.got.compactMap { try? JSON.parse(Data($0.utf8))["code"]?.string }
+        // the first hello went out; the push made for the closed connection did not reach the new one
+        XCTAssertEqual(kinds, ["hello", "hello"])
+        XCTAssertEqual(codes, ["1", "2"])
+    }
 }

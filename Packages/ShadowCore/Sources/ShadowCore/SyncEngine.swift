@@ -28,8 +28,13 @@ public final class SyncEngine {
     /// Files asked for in this connection.
     public private(set) var requestedFiles: Set<String> = []
     public var maxDocsPerPush = 20
+    /// When set, messages are turned into text on this (serial) queue and handed to the transport on the main
+    /// thread in the same order, so a big page never holds up the screen. Nil (the tests): right away.
+    public var encodeQueue: DispatchQueue?
 
     private var sent: [String: Double] = [:]
+    /// counts connections (opened and closed), so late messages never go to the wrong one
+    private var connection = 0
     /// what arrived from the server in this connection (no need to send it back)
     private var received: Set<String> = []
 
@@ -39,6 +44,7 @@ public final class SyncEngine {
 
     /// The connection is open: introduce ourselves.
     public func opened(code: String) {
+        connection += 1
         busy = false; busySince = nil; sent.removeAll(); requestedFiles.removeAll(); received.removeAll()
         status = .connecting
         send(.object(["t": "hello",
@@ -49,6 +55,7 @@ public final class SyncEngine {
 
     /// The connection is gone (we will try again later), or sync was switched off.
     public func closed(switchedOff: Bool = false) {
+        connection += 1
         busy = false; busySince = nil
         if switchedOff { status = .off; return }
         if case .error = status { return }
@@ -68,7 +75,13 @@ public final class SyncEngine {
     // MARK: messages from the server
 
     public func receive(_ text: String) {
-        guard let m = try? JSON.parse(Data(text.utf8)), let t = m["t"]?.string else { return }
+        guard let m = try? JSON.parse(Data(text.utf8)) else { return }
+        receive(message: m)
+    }
+
+    /// A message already read from its text (the app reads big messages in the background).
+    public func receive(message m: JSON) {
+        guard let t = m["t"]?.string else { return }
         switch t {
         case "error":
             busy = false
@@ -137,8 +150,21 @@ public final class SyncEngine {
     // MARK: private
 
     private func send(_ m: JSON) {
+        guard let transport else { return }
+        if let q = encodeQueue {
+            let conn = connection
+            q.async { [weak self, weak transport] in
+                guard let d = try? m.data(), let s = String(data: d, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    // a message made for a connection that has closed since is not sent on the next one
+                    guard let self, self.connection == conn else { return }
+                    transport?.send(s)
+                }
+            }
+            return
+        }
         guard let d = try? m.data(), let s = String(data: d, encoding: .utf8) else { return }
-        transport?.send(s)
+        transport.send(s)
     }
 
     private func acknowledge(_ done: JSON?) {

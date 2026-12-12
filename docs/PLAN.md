@@ -140,4 +140,13 @@ Legend: ☐ to do · ◐ in progress · ☑ done
   whole dashed board on every zoom/scroll frame; the "A4 · n" numbers no longer jump or fade after a zoom
 - ◐ Less work after each stroke (the page's stroke list is read once; highlight check without building strings)
 - ◐ Test: "Busy page" (4 sheets, ~2000 strokes) — zoom, scroll, write; stall meter in test mode (`BUSY STALL` lines)
-- ☐ Check on the iPad; if writing still lags, measure saving (whole-drawing convert on the main thread) next
+- ◐ Highlighters drawn in tiles too (they were an off-screen group redrawn every zoom/scroll frame, and once more
+  per stroke cut by the eraser); new highlights are drawn out of sight and swapped in, so nothing blinks
+- ◐ After a save the page is no longer read back from disk (it was, on every pause in writing); the last few
+  saved pages stay in memory
+- ◐ Pages open in the background (reading the file and building the ink), the page takes no input until shown
+- ◐ Sync: pages go to the server 4 s after you stop writing (not after every pause), and messages are written and
+  read in the background; a message made for a dropped connection is never sent on the next one
+- ◐ Text on the page drawn at most ~16 MB a label (was up to 8× the screen, hundreds of MB on long text)
+- ◐ Zoom number in the ribbon updates when the pinch ends; stroke fingerprints are small values, not text
+- ☐ Check on the iPad (lag, A4 numbers, heat after 10 minutes)

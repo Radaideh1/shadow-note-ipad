@@ -19,6 +19,7 @@ final class LibraryModel {
     private(set) var syncOn: Bool
 
     @ObservationIgnored private var client: SyncClient?
+    @ObservationIgnored private var pushWork: DispatchWorkItem?
 
     init() {
         let d = UserDefaults.standard
@@ -218,9 +219,19 @@ final class LibraryModel {
 
     func wake() { client?.wake() }
 
-    /// The open page saved its ink: refresh and send it to the server.
+    /// The open page saved its ink: refresh, and send it to the server a moment after you stop writing
+    /// (not after every pause: a busy page is a lot to send, and the radio costs battery).
     func didSaveLocally() {
         revision += 1
+        pushWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.pushNow() }
+        pushWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: w)
+    }
+
+    /// Send what is waiting now (the app is going to the background, for example).
+    func pushNow() {
+        pushWork?.cancel(); pushWork = nil
         client?.engine.push()
     }
 

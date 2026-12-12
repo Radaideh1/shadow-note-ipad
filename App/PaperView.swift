@@ -44,23 +44,8 @@ final class PaperView: UIView {
     /// Where the title sits on the board (page units), and the part you tap to edit it.
     static func titleRect(a4: Bool) -> CGRect { a4 ? CGRect(x: 104, y: 56, width: 560, height: 44) : CGRect(x: 64, y: 22, width: 560, height: 44) }
 
-    /// Highlighters: drawn solid into this layer, which is then made see-through once — so where highlights
-    /// overlap they do not get darker, and the writing (text above, ink on top) stays clear.
-    let highlights: CALayer = {
-        let l = CALayer()
-        l.opacity = 0.34
-        l.allowsGroupOpacity = true
-        l.actions = ["sublayers": NSNull(), "contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
-        return l
-    }()
-    private let highlightPreview: CAShapeLayer = {
-        let l = CAShapeLayer()
-        l.fillColor = nil
-        l.lineCap = .round
-        l.lineJoin = .round
-        l.actions = ["path": NSNull(), "strokeColor": NSNull(), "lineWidth": NSNull(), "hidden": NSNull()]
-        return l
-    }()
+    /// Highlighters: one even, see-through layer under the text and the ink (drawn in tiles, see `HighlightLayerView`).
+    let highlightView = HighlightLayerView()
 
     struct HighlightStroke {
         let path: CGPath
@@ -70,30 +55,23 @@ final class PaperView: UIView {
         let mask: CGPath?
     }
 
-    func setHighlights(_ strokes: [HighlightStroke]) {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        highlights.sublayers?.filter { $0 !== highlightPreview }.forEach { $0.removeFromSuperlayer() }
-        for h in strokes {
-            let l = CAShapeLayer()
-            l.path = h.path
-            l.fillColor = nil
-            l.strokeColor = h.color.withAlphaComponent(1).cgColor
-            l.lineWidth = h.width
-            l.lineCap = .round
-            l.lineJoin = .round
-            if let m = h.mask { let ml = CAShapeLayer(); ml.path = m; l.mask = ml }
-            if highlightPreview.superlayer === highlights { highlights.insertSublayer(l, below: highlightPreview) } else { highlights.addSublayer(l) }
-        }
-        CATransaction.commit()
+    /// `now`: show them straight away (a page just opened) instead of swapping them in when drawn.
+    func setHighlights(_ strokes: [HighlightStroke], now: Bool = false) {
+        highlightView.set(quietly: now, strokes.map { h in
+            var box = h.path.boundingBoxOfPath.insetBy(dx: -h.width / 2 - 2, dy: -h.width / 2 - 2)
+            if let m = h.mask { box = box.intersection(m.boundingBoxOfPath.insetBy(dx: -1, dy: -1)) }
+            return HighlightLayerView.Mark(path: h.path.copy() ?? h.path, color: h.color.withAlphaComponent(1).cgColor,
+                                           width: h.width, mask: h.mask?.copy(), box: box.isNull ? .zero : box)
+        })
     }
 
     /// The highlighter stroke you are drawing right now (nil hides it).
     func previewHighlight(_ path: CGPath?, color: UIColor, width: CGFloat) {
-        if highlightPreview.superlayer !== highlights { highlights.addSublayer(highlightPreview) }
-        highlightPreview.path = path
-        highlightPreview.strokeColor = color.withAlphaComponent(1).cgColor
-        highlightPreview.lineWidth = width
+        highlightView.showPreview(path, color: color, width: width)
     }
+
+    /// Hide the highlighter preview at once (the tool wheel opened, the stroke was cancelled).
+    func clearHighlightPreview() { highlightView.clearPreview() }
 
     func build(doc: Doc, geometry g: PageGeometry, store: FileStore, print: PrintStyle? = nil) {
         printStyle = print
@@ -129,8 +107,8 @@ final class PaperView: UIView {
         addPDFPages(g, store: store)
         addSubview(imageLayer)
         addImages(doc)
-        highlights.frame = bounds
-        layer.addSublayer(highlights)
+        highlightView.frame = bounds
+        addSubview(highlightView)
         addText(doc)
         layoutHead()
     }
@@ -156,14 +134,25 @@ final class PaperView: UIView {
         d.textColor = mute
         d.text = h.date
         for v in [t, line, d] { v.isUserInteractionEnabled = false; addSubview(v); headViews.append(v) }
-        for l in [t, d] { labels.append(l); l.contentScaleFactor = min(max(zoomScale, 1), 4) * UIScreen.main.scale }
+        for l in [t, d] { labels.append(l); l.contentScaleFactor = Self.textScale(zoomScale, size: l.bounds.size) }
+    }
+
+    /// How sharp text is drawn: as sharp as the zoom needs, but never more than about 16 MB of pixels a label
+    /// (a tall text box drawn 8 times over took hundreds of MB and slowed every zoom).
+    static func textScale(_ zoom: CGFloat, size: CGSize) -> CGFloat {
+        let want = min(max(zoom, 1), 4) * UIScreen.main.scale
+        let area = max(size.width * size.height, 1)
+        let most = (4_000_000 / area).squareRoot()
+        return max(UIScreen.main.scale, min(want, most))
     }
 
     /// Re-render text sharply after zooming.
     func setZoom(_ z: CGFloat) {
         zoomScale = z
-        let s = min(max(z, 1), 4) * UIScreen.main.scale
-        for l in labels where l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
+        for l in labels {
+            let s = Self.textScale(z, size: l.bounds.size)
+            if l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
+        }
         for case let v as TemplateView in imageLayer.subviews { v.render(zoom: z) }
     }
 

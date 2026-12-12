@@ -54,12 +54,24 @@ public enum InkConvert {
     }
 
     /// Stays the same while a stroke is untouched (moving or erasing part of it changes it).
-    static func fingerprint(_ s: PKStroke) -> String {
+    /// A small value, not text: it is taken for every stroke on the page at every save.
+    public struct Fingerprint: Hashable, Sendable {
+        let marker: Bool
+        let count: Int
+        let ax: Int, ay: Int, bx: Int, by: Int
+        let width: Int
+        let masked: Bool
+    }
+
+    static func fingerprint(_ s: PKStroke) -> Fingerprint {
         let p = s.path
-        guard let f = p.first, let l = p.last else { return "" }
-        let a = f.location.applying(s.transform), b = l.location.applying(s.transform)
         func r(_ v: CGFloat) -> Int { Int((v * 10).rounded()) }
-        return "\(s.ink.inkType == .marker ? "m" : "p")|\(p.count)|\(r(a.x)),\(r(a.y))|\(r(b.x)),\(r(b.y))|\(r(f.size.width))|\(s.mask == nil ? 0 : 1)"
+        guard let f = p.first, let l = p.last else {
+            return Fingerprint(marker: false, count: 0, ax: 0, ay: 0, bx: 0, by: 0, width: 0, masked: false)
+        }
+        let a = f.location.applying(s.transform), b = l.location.applying(s.transform)
+        return Fingerprint(marker: s.ink.inkType == .marker, count: p.count, ax: r(a.x), ay: r(a.y), bx: r(b.x), by: r(b.y),
+                           width: r(f.size.width), masked: s.mask != nil)
     }
 
     /// One saved stroke as a PencilKit stroke.
@@ -94,7 +106,7 @@ public enum InkConvert {
     }
 
     /// fingerprint → for each PencilKit stroke with that fingerprint, the saved strokes it stands for
-    public typealias Originals = [String: [[Stroke]]]
+    public typealias Originals = [Fingerprint: [[Stroke]]]
 
     public struct Loaded {
         public let drawing: PKDrawing
@@ -130,8 +142,11 @@ public enum InkConvert {
         var pool = originals
         var out: [Stroke] = []
         var next: Originals = [:]
-        out.reserveCapacity(drawing.strokes.count)
-        for pk in drawing.strokes {
+        // each read of `drawing.strokes` builds the whole list again: read it once
+        let all = drawing.strokes
+        out.reserveCapacity(all.count)
+        next.reserveCapacity(all.count)
+        for pk in all {
             let fp = fingerprint(pk)
             let group: [Stroke]
             if var list = pool[fp], !list.isEmpty {

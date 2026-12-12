@@ -16,10 +16,14 @@ final class SyncClient: NSObject, SyncTransport {
     private var reconnect: DispatchWorkItem?
     private var heartbeat: Timer?
 
+    /// big messages (whole pages, PDFs) are read and written here, never on the main thread
+    private let work = DispatchQueue(label: "shadow-note.sync", qos: .utility)
+
     init(engine: SyncEngine) {
         self.engine = engine
         super.init()
         engine.transport = self
+        engine.encodeQueue = work
     }
 
     /// `my-pc.tailnet.ts.net`, `https://…` or `wss://…` → a WebSocket address.
@@ -78,20 +82,23 @@ final class SyncClient: NSObject, SyncTransport {
     }
 
     private func listen(_ t: URLSessionWebSocketTask) {
-        t.receive { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self, self.task === t else { return }
+        t.receive { [weak self, work] result in
+            // the message is read from its text in the background; messages are still handled one at a time, in order
+            work.async {
+                var parsed: JSON?
+                var failed = false
                 switch result {
-                case .success(let message):
-                    switch message {
-                    case .string(let s): self.engine.receive(s)
-                    case .data(let d): if let s = String(data: d, encoding: .utf8) { self.engine.receive(s) }
-                    @unknown default: break
-                    }
+                case .success(.string(let s)): parsed = try? JSON.parse(Data(s.utf8))
+                case .success(.data(let d)): parsed = try? JSON.parse(d)
+                case .success: break
+                case .failure: failed = true
+                }
+                DispatchQueue.main.async {
+                    guard let self, self.task === t else { return }
+                    if failed { self.dropped(); return }
+                    if let m = parsed { self.engine.receive(message: m) }
                     if self.engine.status == .ok { self.retry = 0 }
                     self.listen(t)
-                case .failure:
-                    self.dropped()
                 }
             }
         }

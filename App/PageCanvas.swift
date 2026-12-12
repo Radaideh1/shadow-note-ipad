@@ -24,6 +24,15 @@ struct ToolSetup: Equatable {
     var shape: InkShapes.Shape
 }
 
+/// The ink colour for "auto" (the paper's own ink); safe to use off the main thread.
+enum PageInk {
+    static func auto(for paper: [String: JSON], themeLight: Bool) -> UIColor {
+        if let bg = paper["bg"]?.string, InkConvert.color(hex: bg) != nil { return Paper.lightness(bg) > 0.5 ? PageTheme.inkOnLight : PageTheme.inkOnDark }
+        // no page colour: the look's own page (white in Light)
+        return themeLight ? PageTheme.inkOnLight : PageTheme.inkOnDark
+    }
+}
+
 // MARK: - SwiftUI wrapper
 
 struct PageCanvas: UIViewRepresentable {
@@ -288,13 +297,33 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     // MARK: loading
 
+    /// Bumped for every page opened: a page that finishes reading after you went on to another is dropped.
+    private var loadToken = 0
+
+    /// Open a page. The file is read and the ink is built in the background (a busy page takes a moment),
+    /// then it is shown; until then the page takes no input, so nothing can be written to the wrong page.
     func load(pageId: String, isPDF: Bool, library: Library) {
         guard pageId != self.pageId else { return }
         saveNow()
         self.pageId = pageId
         self.library = library
-        let d = library.doc(pageId) ?? Doc(id: pageId, device: library.device)
-        show(d, isPDF: isPDF, keepView: false)
+        loadToken += 1
+        let token = loadToken
+        doc = nil
+        dirty = false
+        canvas.isUserInteractionEnabled = false
+        let cached = library.cachedDoc(pageId)
+        let store = library.store, device = library.device
+        let themeLight = PageTheme.paper.lightness > 0.5
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let d = cached ?? store.loadDoc(id: pageId) ?? Doc(id: pageId, device: device)
+            let auto = PageInk.auto(for: d.paper, themeLight: themeLight)
+            let loaded = InkConvert.drawing(from: d.strokes, auto: auto)
+            DispatchQueue.main.async {
+                guard let self, self.loadToken == token else { return }
+                self.show(d, isPDF: isPDF, keepView: false, prepared: loaded)
+            }
+        }
     }
 
     /// Something arrived from the server: show it, unless you are in the middle of writing here.
@@ -310,8 +339,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         }
     }
 
-    private func show(_ d: Doc, isPDF: Bool, keepView: Bool) {
+    private func show(_ d: Doc, isPDF: Bool, keepView: Bool, prepared: InkConvert.Loaded? = nil) {
         guard let library else { return }
+        canvas.isUserInteractionEnabled = true
         doc = d
         let g = PageGeometry(doc: d, isPDFPage: isPDF)
         geometry = g
@@ -321,7 +351,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         updateHead()
         pdfShown(reset: true)
 
-        setDrawingQuietly(InkConvert.drawing(from: d.strokes, auto: auto))
+        setDrawingQuietly(prepared ?? InkConvert.drawing(from: d.strokes, auto: auto))
         canvas.undoManager?.removeAllActions()
         dirty = false
         if let sel = selectedPicture, !d.images.contains(where: { $0["id"]?.string == sel }) || !keepView { deselectPicture() }
@@ -344,9 +374,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     static func autoInk(for paper: [String: JSON]) -> UIColor {
-        if let bg = paper["bg"]?.string, InkConvert.color(hex: bg) != nil { return Paper.lightness(bg) > 0.5 ? PageTheme.inkOnLight : PageTheme.inkOnDark }
-        // no page colour: the look's own page (white in Light)
-        return PageTheme.paper.lightness > 0.5 ? PageTheme.inkOnLight : PageTheme.inkOnDark
+        PageInk.auto(for: paper, themeLight: PageTheme.paper.lightness > 0.5)
     }
 
     override func layoutSubviews() {
@@ -660,8 +688,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             h.combine(b.minX); h.combine(b.minY); h.combine(b.width); h.combine(b.height); h.combine(m.mask == nil)
         }
         let sig = h.finalize()
-        paper.previewHighlight(nil, color: .clear, width: 1)
-        guard force || sig != highlightSignature else { return }
+        guard force || sig != highlightSignature else {
+            // no highlighter came or went: a preview left over (a stroke PencilKit dropped) goes
+            paper.previewHighlight(nil, color: .clear, width: 1)
+            return
+        }
         highlightSignature = sig
         paper.setHighlights(marks.map { s in
             let path = CGMutablePath()
@@ -674,7 +705,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             var t = s.transform
             let mask = s.mask.flatMap { $0.cgPath.copy(using: &t) }
             return PaperView.HighlightStroke(path: path, color: s.ink.color, width: s.path.first?.size.width ?? 18, mask: mask)
-        })
+        }, now: force)
     }
 
     /// The highlighter stroke being drawn, shown right away in the same layer.
@@ -1017,7 +1048,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             canvas.drawingGestureRecognizer.isEnabled = false
             shapePan.isEnabled = false
             clearPreview()
-            paper.previewHighlight(nil, color: .clear, width: 1)
+            paper.clearHighlightPreview()
             updateGestures()
             openWheel(at: p, editor: editor)
         case .changed:
@@ -1182,8 +1213,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
         layoutTitleField()
         if selectedPicture != nil { layoutSelection() }
-        let pct = Int((canvas.zoomScale * 100).rounded())
-        if isActive, editor?.zoomPercent != pct { editor?.zoomPercent = pct }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -1196,6 +1225,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         paper.setZoom(scale)
+        // the ribbon's zoom number changes when the pinch ends (changing it every frame redrew the ribbon)
+        let pct = Int((scale * 100).rounded())
+        if isActive, editor?.zoomPercent != pct { editor?.zoomPercent = pct }
         visibleChanged(settled: true)
         remember()
     }

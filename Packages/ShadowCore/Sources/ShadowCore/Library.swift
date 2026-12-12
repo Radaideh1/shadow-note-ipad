@@ -12,8 +12,14 @@ public final class Library: @unchecked Sendable {
     public private(set) var pendingDocs: Set<String>
     public private(set) var pendingFiles: Set<String>
 
-    /// pages saved here whose file is still being written
+    /// the newest copy of pages saved here lately (the open ones), so they are not read from disk again after
+    /// every save; pages whose file is still being written are always kept
     private var docCache: [String: Doc] = [:]
+    /// most recent last
+    private var cacheOrder: [String] = []
+    /// how many background writes of each page are still on their way
+    private var writing: [String: Int] = [:]
+    private let cacheLimit = 6
     private let io = DispatchQueue(label: "shadow-note.save", qos: .userInitiated)
 
     public init(store: FileStore) {
@@ -131,13 +137,15 @@ public final class Library: @unchecked Sendable {
         var d = doc
         d.touch(device: device)
         try store.save(d)
-        docCache[d.id] = nil
-        pendingDocs.insert(d.id)
-        persist()
+        remember(d)
+        if pendingDocs.insert(d.id).inserted { persist() }
     }
 
     /// The newest copy of a page, including one that is still being written to disk.
     public func doc(_ id: String) -> Doc? { docCache[id] ?? store.loadDoc(id: id) }
+
+    /// The page if it is in memory (nil: read it from `store`, which may be done on any thread).
+    public func cachedDoc(_ id: String) -> Doc? { docCache[id] }
 
     /// Save a page changed on this iPad without making you wait: the file is written in the background,
     /// `done` runs on the main thread when it is on disk. Returns the page as saved.
@@ -145,18 +153,45 @@ public final class Library: @unchecked Sendable {
     public func saveLocalInBackground(_ doc: Doc, done: @escaping (Bool) -> Void) -> Doc {
         var d = doc
         d.touch(device: device)
-        docCache[d.id] = d
-        pendingDocs.insert(d.id)
-        persist()
+        remember(d)
+        writing[d.id, default: 0] += 1
+        if pendingDocs.insert(d.id).inserted { persist() }
         let store = self.store, saved = d
         io.async {
             let ok = (try? store.save(saved)) != nil
             DispatchQueue.main.async { [weak self] in
-                if let self, self.docCache[saved.id]?.updatedAt == saved.updatedAt { self.docCache[saved.id] = nil }
+                if let self {
+                    let left = (self.writing[saved.id] ?? 1) - 1
+                    self.writing[saved.id] = left > 0 ? left : nil
+                    self.trimCache()
+                }
                 done(ok)
             }
         }
         return d
+    }
+
+    /// Keep this copy as the newest one in memory.
+    private func remember(_ d: Doc) {
+        docCache[d.id] = d
+        cacheOrder.removeAll { $0 == d.id }
+        cacheOrder.append(d.id)
+        trimCache()
+    }
+
+    private func forget(_ id: String) {
+        docCache[id] = nil
+        cacheOrder.removeAll { $0 == id }
+    }
+
+    /// Let go of the oldest pages beyond the limit (never one that is still being written).
+    private func trimCache() {
+        var extra = cacheOrder.count - cacheLimit
+        var i = 0
+        while extra > 0, i < cacheOrder.count {
+            let id = cacheOrder[i]
+            if writing[id] == nil { docCache[id] = nil; cacheOrder.remove(at: i); extra -= 1 } else { i += 1 }
+        }
     }
 
     /// Wait until every background write is on disk.
@@ -216,7 +251,7 @@ public final class Library: @unchecked Sendable {
         if let cur = doc(incoming.id),
            !isNewer(updatedAt: incoming.updatedAt, dev: incoming.dev, than: cur.updatedAt, dev: cur.dev) { return false }
         try store.save(incoming)
-        docCache[incoming.id] = nil
+        if writing[incoming.id] == nil { forget(incoming.id) } else { remember(incoming) }
         return true
     }
 
