@@ -479,6 +479,31 @@ enum RichText {
         return out
     }
 
+    /// A text box that is only a link to a page: shown as a small pin, not as text.
+    static func isPin(_ html: String) -> Bool {
+        html.range(of: #"^\s*<a class="nlink"[^>]*>[^<]*</a>\s*(&nbsp;|\x{00a0})?\s*$"#, options: .regularExpression) != nil
+    }
+
+    /// Where a link goes: the page and the line (or "").
+    static func linkTarget(_ html: String) -> (page: String, block: String)? {
+        func attr(_ name: String) -> String? {
+            guard let r = html.range(of: name + #"="([\w-]*)""#, options: .regularExpression) else { return nil }
+            return String(html[r]).components(separatedBy: "\"").dropFirst().first
+        }
+        guard let page = attr("data-p"), !page.isEmpty else { return nil }
+        return (page, attr("data-b") ?? "")
+    }
+
+    /// The words of a link.
+    static func linkLabel(_ html: String) -> String {
+        guard let a = html.range(of: ">"), let b = html.range(of: "</a>") , a.upperBound <= b.lowerBound else { return "Link" }
+        let t = String(html[a.upperBound..<b.lowerBound])
+            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&").trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? "Link" : t
+    }
+
     static func escape(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")

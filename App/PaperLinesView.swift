@@ -129,12 +129,13 @@ final class PaperLinesView: UIView {
         }
         ctx.saveGState()
         ctx.addPath(cells)
-        ctx.setStrokeColor(s.guideColor.withAlphaComponent(0.55).cgColor)
-        ctx.setLineWidth(1.5)
+        // light: a help to see where the sheets are, not part of the page
+        ctx.setStrokeColor(s.guideColor.withAlphaComponent(0.3).cgColor)
+        ctx.setLineWidth(1)
         ctx.setLineDash(phase: 0, lengths: [9, 7])
         ctx.strokePath()
         ctx.addPath(margins)
-        ctx.setStrokeColor(s.guideColor.withAlphaComponent(0.35).cgColor)
+        ctx.setStrokeColor(s.guideColor.withAlphaComponent(0.16).cgColor)
         ctx.setLineWidth(1)
         ctx.setLineDash(phase: 0, lengths: [2, 6])
         ctx.strokePath()
@@ -145,7 +146,7 @@ final class PaperLinesView: UIView {
         para.alignment = .right
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: s.guideColor.withAlphaComponent(0.6),
+            .foregroundColor: s.guideColor.withAlphaComponent(0.4),
             .paragraphStyle: para,
         ]
         for (text, f) in labels { (text as NSString).draw(in: f, withAttributes: attrs) }

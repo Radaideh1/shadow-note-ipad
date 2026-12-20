@@ -49,7 +49,10 @@ struct MainView: View {
         .tint(Theme.accent)
         .environment(ui)
         .environment(editor)
-        .onAppear { chooseStart() }
+        .onAppear {
+            chooseStart()
+            editor.openLink = { page, _ in goToPage(page) }
+        }
         .onChange(of: bookId) { _, id in if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) } }
         .onChange(of: model.revision) { _, _ in if model.item(bookId) == nil || model.item(bookId)?.deleted == true { chooseStart() } }
         .onChange(of: phase) { _, p in
@@ -285,6 +288,24 @@ struct MainView: View {
         let left = pageId
         pageId = right.id
         sidePageId = left
+    }
+
+    /// Open a page from a link: its bag and book too.
+    private func goToPage(_ id: String) {
+        guard let p = model.item(id), p.type == .page, !p.deleted else {
+            editor.notice = "That page is not here — it was deleted, or it has not synced yet"
+            return
+        }
+        var book: String?, bag: String?
+        var cur = p.parentId
+        while let c = cur, let it = model.item(c) {
+            if it.type == .book, book == nil { book = it.id }
+            if it.type == .bag { bag = it.id }
+            cur = it.parentId
+        }
+        if let bag { bagId = bag }
+        if let book { bookId = book }
+        pageId = id
     }
 
     private var openPage: Item? {

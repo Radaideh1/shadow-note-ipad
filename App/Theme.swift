@@ -3,15 +3,19 @@ import UIKit
 
 // MARK: - themes
 
-/// The three looks you can choose in Settings.
+/// The looks you can choose (View › Theme, or Settings). The last four are soft and easy on the eyes.
 enum ThemeMode: String, CaseIterable, Identifiable {
-    case light, dark, black
+    case light, dark, black, sepia, mist, forest, night
     var id: String { rawValue }
     var label: String {
         switch self {
         case .light: return "Light"
         case .dark: return "Dark"
         case .black: return "Black & grey"
+        case .sepia: return "Sepia"
+        case .mist: return "Mist"
+        case .forest: return "Forest"
+        case .night: return "Night blue"
         }
     }
 }
@@ -39,6 +43,22 @@ struct Palette {
             return Palette(bg: 0xffffff, pane: 0xececef, pane2: 0xf5f5f7, rib: 0xf6f6f8, line: 0xd6d6db,
                            ink: 0x1d1d1f, mute: 0x6e6e73, hov: 0xe4e4e8, selb: 0xd9d9df,
                            chipWhite: false, chipOpacity: 0.05, paper: 0xffffff, desk: 0xe2e2e6, scheme: .light)
+        case .sepia:  // warm paper, brown ink: like reading on a book page
+            return Palette(bg: 0xf3ebd9, pane: 0xe8dec6, pane2: 0xeee5cf, rib: 0xf0e7d3, line: 0xd6c8a8,
+                           ink: 0x3b3227, mute: 0x7c6f5f, hov: 0xe2d6bb, selb: 0xd9cbab,
+                           chipWhite: false, chipOpacity: 0.06, paper: 0xf7f0df, desk: 0xe3d7bb, scheme: .light)
+        case .mist:   // soft grey-blue, not as bright as white
+            return Palette(bg: 0xedf0f3, pane: 0xe0e5ea, pane2: 0xe6eaee, rib: 0xe9edf1, line: 0xcdd4dc,
+                           ink: 0x27313b, mute: 0x6a7581, hov: 0xd8dee5, selb: 0xcfd7df,
+                           chipWhite: false, chipOpacity: 0.05, paper: 0xf2f4f6, desk: 0xdbe1e7, scheme: .light)
+        case .forest: // dark green-grey
+            return Palette(bg: 0x121815, pane: 0x19211d, pane2: 0x1d2621, rib: 0x161d19, line: 0x2b3631,
+                           ink: 0xdde5df, mute: 0x8a9991, hov: 0x242e29, selb: 0x2d3933,
+                           chipWhite: true, chipOpacity: 0.07, paper: 0x17201b, desk: 0x0f1411, scheme: .dark)
+        case .night:  // deep blue, softer than black
+            return Palette(bg: 0x10151f, pane: 0x161e2d, pane2: 0x1a2334, rib: 0x141b28, line: 0x29344a,
+                           ink: 0xdce3ee, mute: 0x8590a6, hov: 0x212b3f, selb: 0x29354d,
+                           chipWhite: true, chipOpacity: 0.07, paper: 0x141b28, desk: 0x0c111a, scheme: .dark)
         }
     }
 }

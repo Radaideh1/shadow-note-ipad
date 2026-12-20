@@ -168,6 +168,7 @@ struct Ribbon: View {
     }
 
     @ViewBuilder private var draw: some View {
+        tool(.type, "Type") { Image(systemName: "hand.point.up.left") }
         tool(.lasso, "Lasso") { Image(systemName: "lasso") }
         tool(.eraser, "Eraser") { Image(systemName: "eraser") }
             .popover(isPresented: $eraserOptions) { EraserOptions().environment(editor) }
@@ -228,6 +229,15 @@ struct Ribbon: View {
         .accessibilityLabel("Page colour")
         .popover(isPresented: $colourOpen) { PageColourPopover().environment(editor) }
 
+        Menu {
+            ForEach(ThemeMode.allCases) { m in
+                Button { withAnimation(.easeInOut(duration: 0.2)) { ThemeStore.shared.setMode(m) } } label: {
+                    check(m.label, ThemeStore.shared.mode == m)
+                }
+            }
+        } label: { RibbonFace(symbol: "paintpalette", label: "Theme", showsLabel: true, on: false) }
+        .accessibilityLabel("Theme")
+
         RibbonToggle("Split view", symbol: "rectangle.split.2x1", showsLabel: true,
                      isOn: Binding(get: { splitOn }, set: { _ in toggleSplit() }))
         RibbonToggle("A4 guides", symbol: "doc", showsLabel: true,
@@ -263,7 +273,7 @@ struct Ribbon: View {
                 case .eraser: eraserOptions = true
                 case .shape: shapeOptions = true
                 case .ink(let id): editingPen = id
-                case .lasso: break
+                case .lasso, .type: break
                 }
             } else {
                 editor.select(t)

@@ -12,7 +12,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(spacing: 14) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 14)], spacing: 14) {
                         ForEach(ThemeMode.allCases) { m in
                             ThemeCard(mode: m, on: theme.mode == m) { withAnimation(.easeInOut(duration: 0.2)) { theme.setMode(m) } }
                         }
@@ -112,7 +112,7 @@ private struct ThemeCard: View {
                             Path { path in
                                 path.move(to: CGPoint(x: 12, y: 30)); path.addCurve(to: CGPoint(x: 60, y: 26), control1: CGPoint(x: 26, y: 14), control2: CGPoint(x: 40, y: 42))
                             }
-                            .stroke(Color(rgb: p.paper == 0xffffff ? 0x1d1d1f : 0xf2f2f2), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .stroke(Color(rgb: p.scheme == .light ? 0x1d1d1f : 0xf2f2f2), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                         }
                     }
                 }

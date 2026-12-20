@@ -10,8 +10,16 @@ private extension UIColor {
 /// The frame around a chosen picture or template: drag inside to move it, a corner to make it bigger or smaller,
 /// the round handle on top to turn it, two fingers to do both; buttons above it to turn, lock or delete it.
 final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
-    enum Action { case rotateLeft, rotateRight, straighten, lock, unlock, delete, done }
+    enum Action { case rotateLeft, rotateRight, straighten, lock, unlock, delete, done, edit, open }
     enum Drag: Equatable { case move, corner(Int), rotate }
+    /// a picture turns; a text box only moves and gets wider or narrower; a link pin only moves
+    enum Kind { case picture, text, pin }
+
+    var kind: Kind = .picture {
+        didSet { if kind != oldValue { buildBar() } }
+    }
+    /// a tap inside the frame (a text box: type in it)
+    var onTap: ((CGPoint) -> Void)?
 
     var onAction: ((Action) -> Void)?
     /// a one-finger (or pen) drag, in this view's coordinates: where it started, where it is now
@@ -44,6 +52,11 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
     }()
     private lazy var turn: UIRotationGestureRecognizer = {
         let g = UIRotationGestureRecognizer(target: self, action: #selector(twoFingers(_:)))
+        g.delegate = self
+        return g
+    }()
+    private lazy var tap: UITapGestureRecognizer = {
+        let g = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         g.delegate = self
         return g
     }()
@@ -86,6 +99,7 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(pan)
         addGestureRecognizer(pinch)
         addGestureRecognizer(turn)
+        addGestureRecognizer(tap)
         accessibilityIdentifier = "pictureSelection"
     }
 
@@ -113,6 +127,18 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
 
     private func buildBar() {
         bar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if kind != .picture {
+            if kind == .pin { bar.addArrangedSubview(button("arrow.up.right", text: " Open", label: "Open link", action: .open)) }
+            if locked {
+                bar.addArrangedSubview(button("lock.open", text: " Unlock", label: "Unlock", action: .unlock))
+            } else {
+                if kind == .text { bar.addArrangedSubview(button("pencil", text: " Edit", label: "Edit text", action: .edit)) }
+                bar.addArrangedSubview(button("lock", label: "Lock", action: .lock))
+                bar.addArrangedSubview(button("trash", label: "Delete", action: .delete, danger: true))
+            }
+            bar.addArrangedSubview(button("checkmark", label: "Done", action: .done))
+            return
+        }
         if locked {
             bar.addArrangedSubview(button("lock.open", text: " Unlock", label: "Unlock picture", action: .unlock))
         } else {
@@ -141,22 +167,23 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
         let lp = UIBezierPath(); lp.move(to: topMid); lp.addLine(to: k)
         knobLine.path = lp.cgPath
         knobLine.strokeColor = acc
-        knobLine.isHidden = l
+        let turns = kind == .picture
+        knobLine.isHidden = l || !turns
         for (i, h) in handleLayers.enumerated() {
             h.path = UIBezierPath(ovalIn: CGRect(x: c[i].x - 7, y: c[i].y - 7, width: 14, height: 14)).cgPath
             h.fillColor = UIColor.white.cgColor
             h.strokeColor = acc
-            h.isHidden = l
+            h.isHidden = l || kind == .pin
         }
         knob.path = UIBezierPath(ovalIn: CGRect(x: k.x - 9, y: k.y - 9, width: 18, height: 18)).cgPath
         knob.fillColor = acc
         knob.strokeColor = UIColor.white.cgColor
-        knob.isHidden = l
+        knob.isHidden = l || !turns
         CATransaction.commit()
 
         barBack.backgroundColor = .paneNow
         let size = bar.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let all = c + (l ? [] : [k])
+        let all = c + (l || !turns ? [] : [k])
         let minY = all.map(\.y).min() ?? 0, maxY = all.map(\.y).max() ?? 0
         let midX = (all.map(\.x).min()! + all.map(\.x).max()!) / 2
         var y = minY - size.height - 16
@@ -182,13 +209,13 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func cornerAt(_ p: CGPoint) -> Int? {
-        guard !locked else { return nil }
+        guard !locked, kind != .pin else { return nil }
         let near = corners.enumerated().map { ($0.offset, hypot($0.element.x - p.x, $0.element.y - p.y)) }.min { $0.1 < $1.1 }
         if let near, near.1 < 26 { return near.0 }
         return nil
     }
 
-    private func onKnob(_ p: CGPoint) -> Bool { !locked && hypot(knobPoint.x - p.x, knobPoint.y - p.y) < 26 }
+    private func onKnob(_ p: CGPoint) -> Bool { !locked && kind == .picture && hypot(knobPoint.x - p.x, knobPoint.y - p.y) < 26 }
 
     /// Touches on the frame, its handles and the buttons are ours; everywhere else they go to the page.
     override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
@@ -203,9 +230,13 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         let p = g.location(in: self)
         if barBack.frame.contains(p) { return false }
+        if g === tap { return onTap != nil && kind == .text && !locked }
         if locked { return false }
+        if (g === pinch || g === turn) && kind != .picture { return false }
         return super.gestureRecognizerShouldBegin(g)
     }
+
+    @objc private func tapped(_ g: UITapGestureRecognizer) { onTap?(g.location(in: self)) }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
         let now = g.location(in: self)

@@ -105,7 +105,7 @@ struct PenEditor: View {
                     Spacer()
                     Picker("Type", selection: Binding(get: { pen.highlighter }, set: { h in
                         var p = pen; p.highlighter = h
-                        p.width = h ? max(p.width, 12) : min(p.width, 8)
+                        p.width = PenSizes.of(highlighter: h)[2]
                         if h && p.color == "auto" { p.color = "#ffe14d" }
                         editor.update(p)
                     })) {
@@ -140,21 +140,28 @@ struct PenEditor: View {
                 Text("A = follows the page: light ink on dark pages, dark ink on light pages.")
                     .font(.caption).foregroundStyle(Theme.mute)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Thickness")
-                        Spacer()
-                        Text(String(format: "%.1f", pen.width)).monospacedDigit().foregroundStyle(Theme.mute)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Thickness").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
+                    let sizes = PenSizes.of(highlighter: pen.highlighter)
+                    let picked = PenSizes.nearest(pen.width, in: sizes)
+                    HStack(spacing: 10) {
+                        ForEach(sizes.indices, id: \.self) { i in
+                            let w = sizes[i]
+                            Button { var p = pen; p.width = w; editor.update(p) } label: {
+                                Circle()
+                                    .fill((pen.color == "auto" ? Color(white: 0.92) : (Color(hex: pen.color) ?? .white)).opacity(pen.highlighter ? 0.6 : 1))
+                                    .frame(width: 6 + CGFloat(i) * 5, height: 6 + CGFloat(i) * 5)
+                                    .frame(width: 52, height: 52)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(rgb: 0x1b1b1f)))
+                                    .overlay(RoundedRectangle(cornerRadius: 12)
+                                        .stroke(picked == w ? Theme.ink.opacity(0.85) : Theme.line, lineWidth: picked == w ? 2 : 1))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Size \(i + 1)")
+                            .accessibilityAddTraits(picked == w ? .isSelected : [])
+                        }
                     }
-                    Slider(value: Binding(get: { pen.width }, set: { w in var p = pen; p.width = (w * 2).rounded() / 2; editor.update(p) }),
-                           in: pen.highlighter ? 8...40 : 1...16)
-                    .accessibilityLabel("Thickness")
-                    // what it will look like
-                    Capsule()
-                        .fill((pen.color == "auto" ? Color(white: 0.95) : (Color(hex: pen.color) ?? .white)).opacity(pen.highlighter ? 0.5 : 1))
-                        .frame(width: 180, height: max(1, pen.width))
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(rgb: 0x101012)))
                 }
 
                 HStack {
@@ -320,7 +327,7 @@ struct PageColourPopover: View {
                         "#fffde7", "#eceff1", "#f5f5f5", "#fbe9e7"]
 
     var body: some View {
-        let lightLook = ThemeStore.shared.mode == .light
+        let lightLook = ThemeStore.shared.palette.scheme == .light
         VStack(alignment: .leading, spacing: 10) {
             Text("Page colour").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
             grid(lightLook ? Self.light : Self.dark)
@@ -365,5 +372,15 @@ struct PageColourPopover: View {
                 .accessibilityLabel("Page colour " + c)
             }
         }
+    }
+}
+
+/// Five clear steps instead of a slider: 3.3 and 4.5 looked the same.
+enum PenSizes {
+    static let pen: [Double] = [1.5, 3, 5, 8, 12]
+    static let highlighter: [Double] = [8, 14, 20, 28, 38]
+    static func of(highlighter h: Bool) -> [Double] { h ? highlighter : pen }
+    static func nearest(_ w: Double, in sizes: [Double]) -> Double {
+        sizes.min { abs($0 - w) < abs($1 - w) } ?? w
     }
 }

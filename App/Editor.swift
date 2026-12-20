@@ -23,7 +23,8 @@ struct PenDef: Codable, Equatable, Identifiable {
 }
 
 enum PenTool: Equatable {
-    case ink(String), eraser, lasso, shape
+    /// type: the hand that chooses, moves and types in pictures, templates, text and links (the pens leave them alone)
+    case ink(String), eraser, lasso, shape, type
 }
 
 /// What the Home tab does to the text box you are typing in.
@@ -76,6 +77,8 @@ final class Editor {
     var paper: [String: JSON] = [:]
     /// The page the ribbon works on: the one you touched last (with two pages side by side).
     @ObservationIgnored weak var host: PageCanvasHost?
+    /// open a page (and line) a link pin points to; set by the main view
+    @ObservationIgnored var openLink: ((String, String) -> Void)?
     @ObservationIgnored private let hosts = NSHashTable<PageCanvasHost>.weakObjects()
     /// 0 = left (or the only page), 1 = right
     private(set) var activeSide = 0
@@ -233,7 +236,7 @@ final class Editor {
         guard let host else { return }
         host.format(c)
     }
-    func insertTextBox() { host?.insertTextBox(html: nil) }
+    func insertTextBox() { select(.type); host?.insertTextBox(html: nil) }
     /// today's date and time, in the box you are typing in or in a new one
     func insertDate() {
         let f = DateFormatter()
@@ -250,12 +253,13 @@ final class Editor {
         let parts = s.dropFirst(6).split(separator: "/", maxSplits: 1).map(String.init)
         guard let p = parts.first, p.range(of: "^[\\w-]{1,60}$", options: .regularExpression) != nil else { return }
         let b = parts.count > 1 && parts[1].range(of: "^[\\w-]{1,60}$", options: .regularExpression) != nil ? parts[1] : ""
-        host?.insertLink(page: p, block: b, label: label(p))
+        select(.type)
+        host?.insertPin(page: p, block: b, label: label(p))
     }
     func copyPageLink() {
         guard let id = host?.pageId else { return }
         UIPasteboard.general.string = "nlink:\(id)"
-        notice = "Page link copied — Insert › Paste link puts it on any page"
+        notice = "Page link copied — on any page: Insert › Paste link"
     }
     func endTextEdit() { host?.endTextEdit() }
 

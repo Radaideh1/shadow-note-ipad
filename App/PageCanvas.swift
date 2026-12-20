@@ -172,6 +172,21 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// what VoiceOver and the tests see as the page
     private let a11y = UIView()
     private(set) var selectedPicture: String?
+    /// the text box or link pin chosen with Type
+    private(set) var selectedBlock: String?
+    private var blockStart: CGRect?
+    private var liveBlock: CGRect?
+    private lazy var blockBox: PictureSelectionView = {
+        let v = PictureSelectionView()
+        v.frame = self.bounds
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.isHidden = true
+        v.onAction = { [weak self] a in self?.blockAction(a) }
+        v.onDrag = { [weak self] kind, a, b, state in self?.blockDragged(kind, from: a, to: b, state: state) }
+        v.onTap = { [weak self] p in self?.blockBoxTapped(at: p) }
+        self.addSubview(v)
+        return v
+    }()
     private var pictureStart: PictureBox?
     private var livePicture: PictureBox?
     private var pickView: TemplatePickView?
@@ -195,13 +210,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var textChanged = false
     private var textScale: CGFloat = 0
     private var keyboardTop: CGFloat?
-    private lazy var textTap: UITapGestureRecognizer = {
-        let g = UITapGestureRecognizer(target: self, action: #selector(textTapped(_:)))
-        g.cancelsTouchesInView = false
-        g.delegate = self
-        g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        return g
-    }()
 
     var onSaved: (() -> Void)?
     weak var editor: Editor?
@@ -263,7 +271,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.addGestureRecognizer(hlPreview)
         canvas.addGestureRecognizer(titleTap)
         canvas.addGestureRecognizer(pictureTap)
-        canvas.addGestureRecognizer(textTap)
         canvas.addGestureRecognizer(shapePan)
         shapePan.isEnabled = false
         updateTouchTypes()
@@ -376,7 +383,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.undoManager?.removeAllActions()
         dirty = false
         if let sel = selectedPicture, !d.images.contains(where: { $0["id"]?.string == sel }) || !keepView { deselectPicture() }
-        if !keepView { endTemplatePick() }
+        if !keepView { endTemplatePick(); deselectBlock() }
 
         updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
@@ -406,7 +413,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         }
         if !ruler.isHidden { ruler.keepInside(bounds) }
         if let wheel { wheel.frame = bounds }
-        if selectedPicture != nil { layoutSelection() }
+        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }
         if textBox != nil { layoutTextBox() }
     }
 
@@ -581,7 +588,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         return f
     }()
 
-    private var titleOnA4: Bool { geometry?.isPDF == false && doc?.paper["a4"]?.truthy == true }
+    /// the title stays where it is with A4 guides on: the guides are only a light help over the page
+    private var titleOnA4: Bool { false }
 
     private func updateHead() {
         guard doc != nil else { return }
@@ -600,19 +608,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             return PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(CGPoint(x: loc.x / z, y: loc.y / z))
         }
         if g === pictureTap {
-            // the pen only chooses pictures with the lasso (otherwise it writes on them); a finger chooses them
-            // unless it is drawing
-            let lasso = setup?.tool == .lasso
-            guard !reading, pickView == nil, pictureTouchIsPencil ? lasso : (!fingerDraws || lasso) else { return false }
-            let p = pagePoint(g.location(in: self))
-            // text is drawn over pictures: a tap on a text box is for the text
-            if selectedPicture == nil, !pictureTouchIsPencil, paper.blockAt(p) != nil { return false }
-            return selectedPicture != nil || pictureAt(p) != nil
-        }
-        if g === textTap {
+            // pictures, templates, text and links are chosen with Type; with a pen, highlighter or eraser in hand
+            // they stay put (a finger tap on a link pin still opens it)
             guard !reading, pickView == nil else { return false }
-            if textBox != nil { return true }
-            return !fingerDraws && paper.blockAt(pagePoint(g.location(in: self))) != nil
+            if textBox != nil || setup?.tool == .type { return true }
+            return !pictureTouchIsPencil && !fingerDraws && paper.pinAt(pagePoint(g.location(in: self))) != nil
         }
         return super.gestureRecognizerShouldBegin(g)
     }
@@ -620,13 +620,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// PencilKit's tap recognizers (on the canvas and its inner views) wait for the title tap to fail.
     private func letTitleTapGoFirst() {
         func walk(_ v: UIView) {
-            for r in v.gestureRecognizers ?? [] where r !== titleTap && r !== pictureTap && r !== textTap && !tapsWaiting.contains(ObjectIdentifier(r))
+            for r in v.gestureRecognizers ?? [] where r !== titleTap && r !== pictureTap && !tapsWaiting.contains(ObjectIdentifier(r))
                 && (r is UITapGestureRecognizer || String(describing: type(of: r)).contains("Tap")) {
                 r.require(toFail: titleTap)
                 // a tap on a picture chooses it, without PencilKit's "Select All / Insert Space" menu
                 r.require(toFail: pictureTap)
-                // and a tap on a text box opens it for typing
-                r.require(toFail: textTap)
                 tapsWaiting.insert(ObjectIdentifier(r))
             }
             for sub in v.subviews where !(sub is PaperView) { walk(sub) }
@@ -704,6 +702,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         if titleEditing { state?.titleDoneRequest += 1 }
         if selectedPicture != nil { deselectPicture() }
+        deselectBlock()
         if textBox != nil { endTextEdit() }
     }
 
@@ -792,9 +791,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
                                        width: CGFloat(s.pen.width))
         case .eraser:
             canvas.tool = PKEraserTool(s.pointEraser ? .bitmap : .vector)
-        case .lasso:
+        case .lasso, .type:
             canvas.tool = PKLassoTool()
         }
+        // only Type keeps a picture, text box or link chosen
+        if s.tool != .type { deselectPicture(); deselectBlock() }
         updateGestures()
     }
 
@@ -822,7 +823,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// PencilKit draws ink; in Shape mode our own drag draws instead; nothing draws in reading mode.
     private func updateGestures() {
         let shapeMode = setup?.tool == .shape
-        let draws = !reading && !shapeMode
+        let draws = !reading && !shapeMode && setup?.tool != .type
         if canvas.drawingGestureRecognizer.isEnabled != draws { canvas.drawingGestureRecognizer.isEnabled = draws }
         let shapes = !reading && shapeMode
         if shapePan.isEnabled != shapes { shapePan.isEnabled = shapes }
@@ -856,7 +857,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         if g === touchWatch || other === touchWatch { return true }
         if g === wheelPress || other === wheelPress || g === hlPreview || other === hlPreview || g === titleTap || other === titleTap { return true }
-        if g === pictureTap || other === pictureTap || g === textTap || other === textTap { return true }
+        if g === pictureTap || other === pictureTap { return true }
         if g.view is TextBoxView { return true }
         return isRulerGesture(g) && isRulerGesture(other)
     }
@@ -1198,12 +1199,16 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let visible = CGRect(x: canvas.contentOffset.x / z, y: canvas.contentOffset.y / z, width: canvas.bounds.width / z, height: canvas.bounds.height / z)
         let w = min(520, size.width, visible.width * 0.6)
         let h = w * size.height / size.width
-        let item: JSON = .object(["id": .string(newId()), "x": .number(Double((visible.midX - w / 2).rounded())),
+        let pid = newId()
+        let item: JSON = .object(["id": .string(pid), "x": .number(Double((visible.midX - w / 2).rounded())),
                                   "y": .number(Double((visible.midY - h / 2).rounded())), "w": .number(Double(w.rounded())),
                                   "h": .number(Double(h.rounded())), "r": 0, "back": false, "src": .string(src)])
         let old = d.images
         setImages(old + [item], undoTo: old, name: "Add picture")
         saveNow()
+        // ready to move: Type is the tool for pictures
+        editor?.select(.type)
+        selectPicture(pid)
     }
 
     // MARK: saving
@@ -1249,14 +1254,14 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
         layoutTitleField()
         layoutTextBox()
-        if selectedPicture != nil { layoutSelection() }
+        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === canvas else { return }
         layoutTitleField()
         layoutTextBox()
-        if selectedPicture != nil { layoutSelection() }
+        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }
         guard !paper.pdf.pages.isEmpty else { return }
         visibleChanged(settled: false)
         updatePDFStatus()
@@ -1308,11 +1313,24 @@ extension PageCanvasHost {
     }
 
     @objc fileprivate func pictureTapped(_ g: UITapGestureRecognizer) {
-        guard !reading else { return }
-        if let id = pictureAt(pagePoint(g.location(in: self))) { selectPicture(id) } else { deselectPicture() }
+        guard !reading, g.state == .ended else { return }
+        let loc = g.location(in: self)
+        let p = pagePoint(loc)
+        if textBox != nil {
+            if let f = editingFrame, f.insetBy(dx: -6, dy: -6).contains(p) { return }
+            endTextEdit()
+        }
+        guard setup?.tool == .type else {
+            if !pictureTouchIsPencil, let id = paper.pinAt(p) { openPin(id) }
+            return
+        }
+        // text and links are drawn over pictures
+        if let id = paper.blockAt(p) { selectBlock(id); return }
+        if let id = pictureAt(p) { selectPicture(id) } else { deselectPicture(); deselectBlock() }
     }
 
     func selectPicture(_ id: String) {
+        deselectBlock()
         selectedPicture = id
         livePicture = nil
         selectionBox.isHidden = false
@@ -1444,11 +1462,14 @@ extension PageCanvasHost {
         guard let d = doc, !reading else { return }
         let v = visibleRect
         let p = Templates.place(w: w, h: h, visible: (Double(v.minX), Double(v.minY), Double(v.width), Double(v.height)), existing: d.images)
-        var o: [String: JSON] = ["id": .string(newId()), "x": .number(p.x), "y": .number(p.y), "w": .number(p.w), "h": .number(p.h),
+        let tid = newId()
+        var o: [String: JSON] = ["id": .string(tid), "x": .number(p.x), "y": .number(p.y), "w": .number(p.w), "h": .number(p.h),
                                  "r": 0, "src": .string(src), "tpl": 1]
         if keep { o["keep"] = 1 }
         setImages(d.images + [.object(o)], undoTo: d.images, name: "Add template")
         saveNow()
+        editor?.select(.type)
+        selectPicture(tid)
     }
 
     // MARK: making your own template
@@ -1531,29 +1552,12 @@ final class TextBoxView: UITextView {
 extension PageCanvasHost: UITextViewDelegate {
     private var lightText: Bool { paper.isLightPage }
 
-    @objc fileprivate func textTapped(_ g: UITapGestureRecognizer) {
-        guard !reading, g.state == .ended else { return }
-        let loc = g.location(in: self)
-        let p = pagePoint(loc)
-        guard let id = paper.blockAt(p) else {
-            if textBox != nil { endTextEdit() }
-            return
-        }
-        if id == editingBlock { return }
-        guard let b = doc?.blocks.first(where: { $0["id"]?.string == id }), let html = b["html"]?.string,
-              let frame = paper.blockFrames.last(where: { $0.id == id })?.frame else { return }
-        guard RichText.canEdit(html) else {
-            editor?.notice = "This text box has a table — change it in the web app"
-            return
-        }
-        beginTextEdit(id: id, html: html, frame: frame, tapAt: loc)
-    }
-
     /// Open a text box for typing (`id` nil: a new box).
     private func beginTextEdit(id: String?, html: String, frame: CGRect, tapAt: CGPoint?) {
         endTextEdit()
         guard doc != nil, !reading else { return }
         deselectPicture()
+        deselectBlock()
         let tv = TextBoxView()
         tv.delegate = self
         let text = NSMutableAttributedString(attributedString: RichText.attributed(html, lightPage: lightText))
@@ -1636,6 +1640,11 @@ extension PageCanvasHost: UITextViewDelegate {
             um.setActionName(name)
         }
         d.raw["blocks"] = .array(blocks)
+        defer {
+            if let sel = selectedBlock {
+                if blocks.contains(where: { $0["id"]?.string == sel }) { layoutBlockBox() } else { deselectBlock() }
+            }
+        }
         let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
         d.strokes = current.strokes
         originals = current.originals
@@ -2020,5 +2029,159 @@ extension PageCanvasHost: UITextViewDelegate {
                            paragraph: para, direction: a[.snDir] as? String ?? "auto",
                            color: a[.snColor] as? String, highlight: a[.snBg] as? String)
         if editor.text != st { editor.text = st }
+    }
+}
+
+
+// MARK: - Type: choose a text box or link pin, move it, make a text box wider, lock, delete; link pins
+
+extension PageCanvasHost {
+    private func block(_ id: String) -> JSON? { doc?.blocks.first { $0["id"]?.string == id } }
+    private func blockLocked(_ id: String) -> Bool { block(id)?["lock"]?.truthy == true }
+    private func blockFrame(_ id: String) -> CGRect? { paper.blockFrames.last { $0.id == id }?.frame }
+
+    func selectBlock(_ id: String) {
+        deselectPicture()
+        selectedBlock = id
+        liveBlock = nil
+        blockBox.kind = paper.isPin(id) ? .pin : .text
+        blockBox.isHidden = false
+        bringSubviewToFront(blockBox)
+        layoutBlockBox()
+        editor?.activate(self)
+    }
+
+    func deselectBlock() {
+        guard selectedBlock != nil else { return }
+        selectedBlock = nil
+        liveBlock = nil
+        blockStart = nil
+        blockBox.isHidden = true
+    }
+
+    private func layoutBlockBox() {
+        guard let id = selectedBlock, let f = liveBlock ?? blockFrame(id) else { deselectBlock(); return }
+        let c = [screenPoint(Double(f.minX), Double(f.minY)), screenPoint(Double(f.maxX), Double(f.minY)),
+                 screenPoint(Double(f.maxX), Double(f.maxY)), screenPoint(Double(f.minX), Double(f.maxY))]
+        blockBox.frame = bounds
+        blockBox.show(corners: c, knob: c[0], locked: blockLocked(id))
+    }
+
+    private func blockBoxTapped(at p: CGPoint) {
+        guard let id = selectedBlock, !paper.isPin(id) else { return }
+        editBlock(id, tapAt: p)
+    }
+
+    private func editBlock(_ id: String, tapAt: CGPoint?) {
+        guard let html = block(id)?["html"]?.string, let frame = blockFrame(id) else { return }
+        guard RichText.canEdit(html) else {
+            editor?.notice = "This text box has a table — change it in the web app"
+            return
+        }
+        deselectBlock()
+        beginTextEdit(id: id, html: html, frame: frame, tapAt: tapAt)
+    }
+
+    private func blockDragged(_ kind: PictureSelectionView.Drag, from a: CGPoint, to b: CGPoint, state: UIGestureRecognizer.State) {
+        guard let id = selectedBlock, !blockLocked(id) else { return }
+        if state == .began { blockStart = blockFrame(id) }
+        guard let s = blockStart else { return }
+        let p0 = pagePoint(a), p = pagePoint(b)
+        let dx = p.x - p0.x, dy = p.y - p0.y
+        var f = s
+        if case .corner(let c) = kind, !paper.isPin(id) {
+            // the corners make a text box wider or narrower; its height follows the text
+            if c == 0 || c == 3 {
+                let w = max(60, s.width - dx)
+                f.origin.x = s.maxX - w
+                f.size.width = w
+            } else {
+                f.size.width = max(60, s.width + dx)
+            }
+        } else {
+            f = s.offsetBy(dx: dx, dy: dy)
+        }
+        switch state {
+        case .began, .changed:
+            liveBlock = paper.showBlock(id, at: f)
+            layoutBlockBox()
+        case .ended:
+            blockStart = nil
+            liveBlock = nil
+            if f != s {
+                let pin = paper.isPin(id)
+                let name = kind == .move ? (pin ? "Move link" : "Move text") : "Resize text"
+                changeBlock(id, name: name) { m in
+                    m["x"] = .number(Double(f.minX.rounded()))
+                    m["y"] = .number(Double(f.minY.rounded()))
+                    if !pin { m["w"] = .number(Double(f.width.rounded())) }
+                }
+            } else {
+                layoutBlockBox()
+            }
+        default:
+            blockStart = nil
+            liveBlock = nil
+            paper.showBlock(id, at: s)
+            layoutBlockBox()
+        }
+    }
+
+    private func changeBlock(_ id: String, name: String, _ f: (inout [String: JSON]) -> Void) {
+        guard let d = doc else { return }
+        let old = d.blocks
+        let new = old.map { b -> JSON in
+            guard b["id"]?.string == id, var m = b.object else { return b }
+            f(&m)
+            return .object(m)
+        }
+        guard new != old else { return }
+        setBlocks(new, undoTo: old, name: name)
+        saveNow()
+    }
+
+    private func blockAction(_ a: PictureSelectionView.Action) {
+        guard let id = selectedBlock, let d = doc else { return }
+        let pin = paper.isPin(id)
+        switch a {
+        case .done: deselectBlock()
+        case .edit: editBlock(id, tapAt: nil)
+        case .open: openPin(id)
+        case .delete:
+            let old = d.blocks
+            deselectBlock()
+            setBlocks(old.filter { $0["id"]?.string != id }, undoTo: old, name: pin ? "Delete link" : "Delete text")
+            saveNow()
+            editor?.notice = "Deleted — Undo brings it back"
+        case .lock, .unlock:
+            changeBlock(id, name: a == .lock ? "Lock" : "Unlock") { m in
+                if a == .lock { m["lock"] = 1 } else { m.removeValue(forKey: "lock") }
+            }
+            editor?.notice = a == .lock ? "Locked — it stays where it is" : "Unlocked"
+        default: break
+        }
+    }
+
+    /// Go to the page (and line) a link pin points to.
+    private func openPin(_ id: String) {
+        guard let html = block(id)?["html"]?.string, let t = RichText.linkTarget(html) else { return }
+        endTextEdit()
+        deselectBlock()
+        editor?.openLink?(t.page, t.block)
+    }
+
+    /// A link to a page (or a line on it) as a small pin in the middle of what you see; Type moves it.
+    func insertPin(page: String, block: String, label: String) {
+        guard let d = doc, !reading else { return }
+        endTextEdit()
+        let v = visibleRect
+        let id = newId()
+        let html = "<a class=\"nlink\" contenteditable=\"false\" data-p=\"\(page)\" data-b=\"\(block)\" href=\"#\">" + RichText.escape(label) + "</a>"
+        let o: JSON = .object(["id": .string(id), "x": .number(Double((v.midX - 80).rounded())), "y": .number(Double((v.minY + v.height * 0.3).rounded())),
+                               "w": .number(220), "html": .string(html)])
+        setBlocks(d.blocks + [o], undoTo: d.blocks, name: "Add link")
+        saveNow()
+        selectBlock(id)
+        editor?.notice = "Link added — drag it where you want it, then tap ✓"
     }
 }

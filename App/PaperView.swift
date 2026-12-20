@@ -188,10 +188,10 @@ final class PaperView: UIView {
         addMargin(doc: doc, geometry: g)
     }
 
-    /// The red margin line of lined paper (not with A4 guides, which have their own margins).
+    /// The red margin line of lined paper (A4 guides are only drawn over the page and change nothing).
     private func addMargin(doc: Doc, geometry g: PageGeometry) {
         let H = CGFloat(g.height)
-        if Paper.rule(doc.paper["rule"]?.string).kind == .lines, doc.paper["margin"]?.bool != false, doc.paper["a4"]?.truthy != true {
+        if Paper.rule(doc.paper["rule"]?.string).kind == .lines, doc.paper["margin"]?.bool != false {
             let m = CALayer()
             m.frame = CGRect(x: 52, y: 0, width: 1.5, height: H)
             m.backgroundColor = UIColor(red: 229 / 255, green: 83 / 255, blue: 75 / 255, alpha: 0.5).cgColor
@@ -273,15 +273,27 @@ final class PaperView: UIView {
     private var textLabels: [UILabel] = []
     /// the box being edited is drawn by the editor, not here
     private var hiddenBlock: String?
+    /// links to pages, drawn as small pins
+    private var pinViews: [String: PinView] = [:]
 
     private func addText(_ doc: Doc) {
         textParts.removeAll()
         blockFrames.removeAll()
         blockLabels.removeAll()
         textLabels.removeAll()
+        pinViews.values.forEach { $0.removeFromSuperview() }
+        pinViews.removeAll()
         for b in doc.blocks {
             guard let html = b["html"]?.string, !html.isEmpty else { continue }
             let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
+            if RichText.isPin(html), let id = b["id"]?.string {
+                let pin = PinView(label: RichText.linkLabel(html), light: lightPage || printStyle?.white == true)
+                pin.frame.origin = CGPoint(x: x, y: y)
+                addSubview(pin)
+                pinViews[id] = pin
+                blockFrames.append((id, pin.frame))
+                continue
+            }
             let l = UILabel()
             l.numberOfLines = 0
             var text = RichText.attributed(html, lightPage: lightPage)
@@ -304,6 +316,7 @@ final class PaperView: UIView {
     /// Draw the text boxes again (after one was edited), without building the rest of the page.
     func rebuildText(_ doc: Doc) {
         for l in textLabels { l.removeFromSuperview() }
+        pinViews.values.forEach { $0.removeFromSuperview() }
         labels.removeAll { l in textLabels.contains(l) }
         addText(doc)
         for l in textLabels { l.contentScaleFactor = Self.textScale(zoomScale, size: l.bounds.size) }
@@ -318,6 +331,28 @@ final class PaperView: UIView {
     /// The text box on top at this page point.
     func blockAt(_ p: CGPoint) -> String? {
         blockFrames.last { $0.frame.insetBy(dx: -4, dy: -4).contains(p) }?.id
+    }
+
+    /// Is this block a link pin?
+    func isPin(_ id: String) -> Bool { pinViews[id] != nil }
+
+    /// The link pin at this page point.
+    func pinAt(_ p: CGPoint) -> String? {
+        blockFrames.last { pinViews[$0.id] != nil && $0.frame.insetBy(dx: -8, dy: -8).contains(p) }?.id
+    }
+
+    /// Show a text box or pin somewhere else while it is being moved; returns where it is drawn (text gets taller
+    /// when it gets narrower).
+    @discardableResult
+    func showBlock(_ id: String, at f: CGRect) -> CGRect {
+        if let pin = pinViews[id] {
+            pin.frame.origin = f.origin
+            return pin.frame
+        }
+        guard let l = blockLabels[id] else { return f }
+        let size = l.sizeThatFits(CGSize(width: f.width, height: .greatestFiniteMagnitude))
+        l.frame = CGRect(x: f.minX, y: f.minY, width: f.width, height: max(28, ceil(size.height)))
+        return l.frame
     }
 
 }
@@ -370,4 +405,40 @@ final class TemplateView: UIView {
         svg.invert = invert
         svg.draw(in: ctx, size: bounds.size)
     }
+}
+
+/// A link to another page: a small round icon and the page's name. Tap it to go there; move it with Type.
+final class PinView: UIView {
+    init(label: String, light: Bool) {
+        super.init(frame: .zero)
+        let accent = UIColor(red: 0.36, green: 0.55, blue: 0.93, alpha: 1)
+        let text = UILabel()
+        text.text = label
+        text.font = .systemFont(ofSize: 13, weight: .medium)
+        text.textColor = light ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.9, alpha: 1)
+        text.lineBreakMode = .byTruncatingTail
+        let tw = min(190, ceil(text.intrinsicContentSize.width))
+        let w = 3 + 26 + 7 + tw + 11
+        frame = CGRect(x: 0, y: 0, width: w, height: 32)
+        backgroundColor = (light ? UIColor.black : UIColor.white).withAlphaComponent(0.05)
+        layer.cornerRadius = 16
+        layer.borderWidth = 1
+        layer.borderColor = accent.withAlphaComponent(0.55).cgColor
+        let dot = UIView(frame: CGRect(x: 3, y: 3, width: 26, height: 26))
+        dot.backgroundColor = accent
+        dot.layer.cornerRadius = 13
+        let icon = UIImageView(image: UIImage(systemName: "link", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)))
+        icon.tintColor = .white
+        icon.contentMode = .center
+        icon.frame = dot.bounds
+        dot.addSubview(icon)
+        addSubview(dot)
+        text.frame = CGRect(x: 36, y: 0, width: tw, height: 32)
+        addSubview(text)
+        isAccessibilityElement = true
+        accessibilityLabel = "Link to \(label)"
+        accessibilityTraits = .link
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
 }
