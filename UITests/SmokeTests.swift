@@ -564,8 +564,8 @@ final class SmokeTests: XCTestCase {
         waitForExpectations(timeout: 10)
 
         // export: all 40 pages with the ink, ready to share or print
-        app.buttons["Home"].tap()
-        let export = app.buttons["Export"]
+        app.buttons["View"].tap()
+        let export = app.buttons["Print / PDF"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         let exportStart = Date()
         export.tap()
