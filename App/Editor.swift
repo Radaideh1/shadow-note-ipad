@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import SwiftUI
 import Observation
 import ShadowCore
@@ -23,6 +24,36 @@ struct PenDef: Codable, Equatable, Identifiable {
 
 enum PenTool: Equatable {
     case ink(String), eraser, lasso, shape
+}
+
+/// What the Home tab does to the text box you are typing in.
+enum TextCommand: Equatable {
+    case bold, italic, underline, strike
+    case family(String), size(Double)
+    /// nil = the page's own ink colour
+    case color(String?)
+    /// nil = no highlight
+    case highlight(String?)
+    case bullets, numbers, indent, outdent
+    /// `div h1 h2 h3 pre blockquote`
+    case paragraph(String)
+    case todo
+    /// `auto rtl ltr`
+    case direction(String)
+    case clear
+    case copyLink
+}
+
+/// How the text under the cursor looks, for the Home tab.
+struct TextState: Equatable {
+    var editing = false
+    var bold = false, italic = false, underline = false, strike = false
+    var family = RichText.defaultFamily
+    var size = RichText.defaultSize
+    var paragraph = "div"
+    var direction = "auto"
+    var color: String?
+    var highlight: String?
 }
 
 /// The state the ribbon and the page share: tools, toggles, zoom and the page's paper.
@@ -50,6 +81,8 @@ final class Editor {
     private(set) var activeSide = 0
     /// a short message shown at the bottom for a moment ("Template removed")
     var notice: String?
+    /// the text box you are typing in (for the Home tab)
+    var text = TextState()
 
     func register(_ h: PageCanvasHost) {
         hosts.add(h)
@@ -193,6 +226,38 @@ final class Editor {
         return await host.makeExport(options: options, title: title, progress: progress)
     }
     func insertPDF(fileId: String, name: String, pages: [[Double]]) { host?.insertPDF(fileId: fileId, name: name, pages: pages) }
+
+    // MARK: text
+
+    func format(_ c: TextCommand) {
+        guard let host else { return }
+        host.format(c)
+    }
+    func insertTextBox() { host?.insertTextBox(html: nil) }
+    /// today's date and time, in the box you are typing in or in a new one
+    func insertDate() {
+        let f = DateFormatter()
+        f.dateStyle = .full
+        f.timeStyle = .short
+        host?.insertText(f.string(from: Date()))
+    }
+    /// a link to another page or line, copied before (Copy link, on the iPad or the web app)
+    func pasteLink(label: (String) -> String) {
+        guard let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), s.hasPrefix("nlink:") else {
+            notice = "Copy a link first: Home › Copy link, or Insert › Copy page link"
+            return
+        }
+        let parts = s.dropFirst(6).split(separator: "/", maxSplits: 1).map(String.init)
+        guard let p = parts.first, p.range(of: "^[\\w-]{1,60}$", options: .regularExpression) != nil else { return }
+        let b = parts.count > 1 && parts[1].range(of: "^[\\w-]{1,60}$", options: .regularExpression) != nil ? parts[1] : ""
+        host?.insertLink(page: p, block: b, label: label(p))
+    }
+    func copyPageLink() {
+        guard let id = host?.pageId else { return }
+        UIPasteboard.general.string = "nlink:\(id)"
+        notice = "Page link copied — Insert › Paste link puts it on any page"
+    }
+    func endTextEdit() { host?.endTextEdit() }
 
     var rule: String { paper["rule"]?.string ?? "lines-college" }
     var ruleColor: String { paper["color"]?.string ?? "blue" }

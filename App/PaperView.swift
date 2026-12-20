@@ -29,6 +29,7 @@ final class PaperView: UIView {
     private var imageViews: [String: UIView] = [:]
     /// text is dark on light pages
     private var lightPage = false
+    var isLightPage: Bool { lightPage }
     private var zoomScale: CGFloat = 1
 
     /// The page title and date at the top of the page (like the web app).
@@ -266,9 +267,18 @@ final class PaperView: UIView {
 
     /// The text blocks as plain lines and where they are (for making a template from part of the page).
     private(set) var textParts: [Templates.TextPart] = []
+    /// Where each text box is (page units), top one last; for tapping a box to edit it.
+    private(set) var blockFrames: [(id: String, frame: CGRect)] = []
+    private var blockLabels: [String: UILabel] = [:]
+    private var textLabels: [UILabel] = []
+    /// the box being edited is drawn by the editor, not here
+    private var hiddenBlock: String?
 
     private func addText(_ doc: Doc) {
         textParts.removeAll()
+        blockFrames.removeAll()
+        blockLabels.removeAll()
+        textLabels.removeAll()
         for b in doc.blocks {
             guard let html = b["html"]?.string, !html.isEmpty else { continue }
             let x = b["x"]?.double ?? 0, y = b["y"]?.double ?? 0, w = max(60, b["w"]?.double ?? 300)
@@ -278,11 +288,36 @@ final class PaperView: UIView {
             if printStyle?.white == true { text = Self.forWhitePaper(text) }
             l.attributedText = text
             let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-            l.frame = CGRect(x: x, y: y, width: w, height: ceil(size.height))
+            l.frame = CGRect(x: x, y: y, width: w, height: max(28, ceil(size.height)))
             addSubview(l)
             textParts.append(Templates.TextPart(x: x, y: y, w: w, h: Double(l.frame.height), lines: Templates.lines(html: html)))
             labels.append(l)
+            textLabels.append(l)
+            if let id = b["id"]?.string {
+                blockFrames.append((id, l.frame))
+                blockLabels[id] = l
+                l.isHidden = id == hiddenBlock
+            }
         }
+    }
+
+    /// Draw the text boxes again (after one was edited), without building the rest of the page.
+    func rebuildText(_ doc: Doc) {
+        for l in textLabels { l.removeFromSuperview() }
+        labels.removeAll { l in textLabels.contains(l) }
+        addText(doc)
+        for l in textLabels { l.contentScaleFactor = Self.textScale(zoomScale, size: l.bounds.size) }
+    }
+
+    /// Hide the text box being edited (nil shows them all).
+    func hideBlock(_ id: String?) {
+        hiddenBlock = id
+        for (bid, l) in blockLabels { l.isHidden = bid == id }
+    }
+
+    /// The text box on top at this page point.
+    func blockAt(_ p: CGPoint) -> String? {
+        blockFrames.last { $0.frame.insetBy(dx: -4, dy: -4).contains(p) }?.id
     }
 
 }

@@ -51,7 +51,7 @@ Legend: ☐ to do · ◐ in progress · ☑ done
 ## Phase 3 — Everything else on a page
 | | Task |
 |---|---|
-| ◐ | 3.1 Text boxes: Arabic and English, headings, lists, to-dos (shown; editing to do) |
+| ☑ | 3.1 Text boxes: tap to type (Arabic and English), Home tab like the web app: font, size, bold, italic, underline, strike, colour, highlight, bullets, numbers, indent, headings, code, quote, to-dos, Auto / RTL / LTR, clear, copy a line's link |
 | ◐ | 3.2 Pictures: insert, move, resize, rotate, lock (shown; editing to do) |
 | ☐ | 3.3 Templates: maths, K-maps, logic, all the ESP and IoT parts, your own |
 | ◐ | 3.4 PDF pages (PDFKit) with ink on top, page jump (shown sharp with ink; page jump to do) |

@@ -23,6 +23,8 @@ struct Ribbon: View {
     @State private var rulesOpen = false
     @State private var colourOpen = false
     @State private var templatesOpen = false
+    @State private var textColourOpen = false
+    @State private var highlightOpen = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -46,7 +48,7 @@ struct Ribbon: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
             }
-            .disabled(!pageOpen && tab != "home")
+            .disabled(!pageOpen && tab != "home" && tab != "insert")
         }
         .frame(height: 56)
         .background(Theme.rib)
@@ -61,27 +63,98 @@ struct Ribbon: View {
 
     // MARK: tabs
 
+    /// Home: how the text in a text box looks (like the web app). Tap a text box first, or Insert › Text box.
     @ViewBuilder private var home: some View {
-        RibbonButton("New page", symbol: "doc.badge.plus", showsLabel: true, action: addPage)
-        RibbonButton("New section", symbol: "folder.badge.plus", showsLabel: true, action: addSection)
-        RibbonButton("New PDF page", symbol: "doc.richtext", showsLabel: true) { pickPDF(false) }
+        let t = editor.text
+        Menu {
+            ForEach(RichText.fonts.indices, id: \.self) { i in
+                let f = RichText.fonts[i]
+                Button { editor.format(.family(f.name)) } label: { check(f.label, t.family == f.name) }
+            }
+        } label: { PickerFace(text: RichText.fonts.first { $0.name == t.family }?.label ?? "Plex Sans Arabic", width: 150) }
+        .accessibilityLabel("Font")
+        Menu {
+            ForEach(RichText.sizes, id: \.self) { v in
+                Button { editor.format(.size(v)) } label: { check(sizeText(v), t.size == v) }
+            }
+        } label: { PickerFace(text: sizeText(t.size), width: 58) }
+        .accessibilityLabel("Font size")
         Sep()
-        RibbonButton("Export", symbol: "square.and.arrow.up", showsLabel: true, action: export).disabled(!pageOpen)
-    }
-
-    @ViewBuilder private var insert: some View {
-        PhotosPicker(selection: $picture, matching: .images) {
-            RibbonFace(symbol: "photo", label: "Picture", showsLabel: true, on: false)
+        RibbonToggle("Bold", symbol: "bold", isOn: Binding(get: { t.bold }, set: { _ in editor.format(.bold) }))
+        RibbonToggle("Italic", symbol: "italic", isOn: Binding(get: { t.italic }, set: { _ in editor.format(.italic) }))
+        RibbonToggle("Underline", symbol: "underline", isOn: Binding(get: { t.underline }, set: { _ in editor.format(.underline) }))
+        RibbonToggle("Strikethrough", symbol: "strikethrough", isOn: Binding(get: { t.strike }, set: { _ in editor.format(.strike) }))
+        Button { textColourOpen = true } label: {
+            ColourFace(glyph: Text("A").font(.system(size: 17, weight: .bold)), bar: t.color.flatMap(Color.init(hex:)) ?? Color(rgb: 0xe5534b))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Picture")
-        Menu {
-            Button { pickPDF(false) } label: { Label("As a new page", systemImage: "doc.badge.plus") }
-            Button { pickPDF(true) } label: { Label("Into this page", systemImage: "doc.on.doc") }
-        } label: { RibbonFace(symbol: "doc.richtext", label: "PDF", showsLabel: true, on: false) }
-        .accessibilityLabel("PDF")
+        .accessibilityLabel("Font colour")
+        .popover(isPresented: $textColourOpen) {
+            SwatchGrid(title: "Font colour", colors: Self.textColours, current: t.color) { c in
+                editor.format(.color(c)); textColourOpen = false
+            }
+        }
+        Button { highlightOpen = true } label: {
+            ColourFace(glyph: Image(systemName: "highlighter").font(.system(size: 16)), bar: t.highlight.flatMap(Color.init(hex:)) ?? Color(rgb: 0xffe14d))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Highlight")
+        .popover(isPresented: $highlightOpen) {
+            SwatchGrid(title: "Highlight", colors: Self.highlightColours, current: t.highlight) { c in
+                editor.format(.highlight(c)); highlightOpen = false
+            }
+        }
         Sep()
-        templatesButton
+        RibbonToggle("Bullets", symbol: "list.bullet", isOn: Binding(get: { t.paragraph == "ul" }, set: { _ in editor.format(.bullets) }))
+        RibbonToggle("Numbering", symbol: "list.number", isOn: Binding(get: { t.paragraph == "ol" }, set: { _ in editor.format(.numbers) }))
+        RibbonButton("Decrease indent", symbol: "decrease.indent") { editor.format(.outdent) }
+        RibbonButton("Increase indent", symbol: "increase.indent") { editor.format(.indent) }
+        Menu {
+            ForEach(Self.paragraphStyles.indices, id: \.self) { i in
+                let (kind, label) = Self.paragraphStyles[i]
+                Button { editor.format(.paragraph(kind)) } label: { check(label, t.paragraph == kind) }
+            }
+        } label: { PickerFace(text: Self.paragraphStyles.first { $0.0 == t.paragraph }?.1 ?? "Normal", width: 110) }
+        .accessibilityLabel("Paragraph style")
+        RibbonButton("To-do checkbox", symbol: "checkmark.square") { editor.format(.todo) }
+        Sep()
+        DirButton(label: "Auto", help: "Direction follows the first letter", on: t.editing && t.direction == "auto") { editor.format(.direction("auto")) }
+        DirButton(label: "RTL", help: "Right to left", on: t.direction == "rtl") { editor.format(.direction("rtl")) }
+        DirButton(label: "LTR", help: "Left to right", on: t.direction == "ltr") { editor.format(.direction("ltr")) }
+        RibbonButton("Clear formatting", symbol: "text.badge.xmark") { editor.format(.clear) }
+        Sep()
+        RibbonButton("Copy link", symbol: "paragraphsign", showsLabel: true) { editor.format(.copyLink) }
+    }
+
+    /// Insert: everything you can put on a page, and new pages.
+    @ViewBuilder private var insert: some View {
+        Group {
+            RibbonButton("Text box", symbol: "character.textbox", showsLabel: true) { editor.insertTextBox() }
+            PhotosPicker(selection: $picture, matching: .images) {
+                RibbonFace(symbol: "photo", label: "Picture", showsLabel: true, on: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Picture")
+            Menu {
+                Button { pickPDF(false) } label: { Label("As a new page", systemImage: "doc.badge.plus") }
+                Button { pickPDF(true) } label: { Label("Into this page", systemImage: "doc.on.doc") }
+            } label: { RibbonFace(symbol: "doc.richtext", label: "PDF", showsLabel: true, on: false) }
+            .accessibilityLabel("PDF")
+            templatesButton
+            Sep()
+            RibbonButton("Date & time", symbol: "clock", showsLabel: true) { editor.insertDate() }
+            RibbonButton("Paste link", symbol: "link", showsLabel: true) {
+                editor.pasteLink { id in
+                    let title = model.item(id)?.title ?? ""
+                    return title.isEmpty ? "Untitled page" : title
+                }
+            }
+            RibbonButton("Copy page link", symbol: "link.badge.plus", showsLabel: true) { editor.copyPageLink() }
+        }
+        .disabled(!pageOpen)
+        Sep()
+        RibbonButton("New page", symbol: "doc.badge.plus", showsLabel: true, action: addPage)
+        RibbonButton("New section", symbol: "folder.badge.plus", showsLabel: true, action: addSection)
     }
 
     /// Graphs, K-maps, logic gates, boards and sensors — and your own (on Insert, and on Draw like the web app)
@@ -173,6 +246,8 @@ struct Ribbon: View {
         RibbonButton("Zoom in", symbol: "plus.magnifyingglass") { editor.zoom(by: 1.25) }
         RibbonButton("Fit", symbol: "arrow.up.left.and.arrow.down.right", showsLabel: true) { editor.fit() }
         Sep()
+        RibbonButton("Print / PDF", symbol: "printer", showsLabel: true, action: export)
+        Sep()
         RibbonToggle("Reading mode", symbol: "book", showsLabel: true,
                      isOn: Binding(get: { editor.reading }, set: { editor.reading = $0 }))
     }
@@ -222,6 +297,14 @@ struct Ribbon: View {
     @ViewBuilder private func check(_ title: String, _ on: Bool) -> some View {
         if on { Label(title, systemImage: "checkmark") } else { Text(title) }
     }
+
+    private func sizeText(_ v: Double) -> String { v.rounded() == v ? String(Int(v)) : String(format: "%.1f", v) }
+
+    static let paragraphStyles: [(String, String)] = [
+        ("div", "Normal"), ("h1", "Heading 1"), ("h2", "Heading 2"), ("h3", "Heading 3"), ("pre", "Code"), ("blockquote", "Quote"),
+    ]
+    static let textColours: [String?] = [nil, "#e5534b", "#f0883e", "#e3b341", "#3fbf7f", "#4f8ff7", "#986ee2", "#ec6cb9", "#8b949e", "#ffffff", "#1d1d1f"]
+    static let highlightColours: [String?] = [nil, "#fff3a3", "#c6f6c9", "#c4e3ff", "#ffd1e8", "#ffd8b0", "#e2d4ff"]
 
     private let ruleChoices: [(String, String)] = [
         ("none", "No lines"), ("lines-narrow", "Narrow lines"), ("lines-college", "College lines"),
@@ -313,4 +396,93 @@ struct RibbonToggle: View {
 
 struct Sep: View {
     var body: some View { Rectangle().fill(Theme.line).frame(width: 1, height: 26).padding(.horizontal, 6) }
+}
+
+/// A drop-down on the ribbon (font, size, paragraph style).
+struct PickerFace: View {
+    let text: String
+    let width: CGFloat
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(text).font(.system(size: 13.5)).foregroundStyle(Theme.ink).lineLimit(1)
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.mute)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: width, height: 36)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.selb.opacity(0.55)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A button with a colour bar under it (font colour, highlight).
+struct ColourFace<Glyph: View>: View {
+    let glyph: Glyph
+    let bar: Color
+
+    var body: some View {
+        VStack(spacing: 3) {
+            glyph.foregroundStyle(Theme.ink)
+            RoundedRectangle(cornerRadius: 1.5).fill(bar).frame(width: 20, height: 3.5)
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Auto / RTL / LTR.
+struct DirButton: View {
+    let label: String
+    let help: String
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(on ? Theme.ink : Theme.mute)
+                .padding(.horizontal, 9)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: 9).fill(on ? Theme.selb : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// Colours to choose from (nil = none / the page's own ink).
+struct SwatchGrid: View {
+    let title: String
+    let colors: [String?]
+    let current: String?
+    let pick: (String?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(38), spacing: 8), count: 6), spacing: 10) {
+                ForEach(colors.indices, id: \.self) { i in
+                    let c = colors[i]
+                    Button { pick(c) } label: {
+                        ZStack {
+                            Circle().fill(c.flatMap(Color.init(hex:)) ?? Color.clear)
+                            if c == nil { Image(systemName: "nosign").font(.system(size: 18)).foregroundStyle(Theme.mute) }
+                        }
+                        .frame(width: 32, height: 32)
+                        .overlay(Circle().stroke(current == c ? Theme.accent : Theme.line, lineWidth: current == c ? 2.5 : 1))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(c.map { "Colour \($0)" } ?? "No colour")
+                }
+            }
+        }
+        .padding(16)
+        .presentationCompactAdaptation(.popover)
+    }
 }
