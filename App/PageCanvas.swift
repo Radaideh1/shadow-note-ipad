@@ -350,6 +350,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Read the page and make it ready (ink, highlighters, pictures) in the background, then show it.
     private func read(_ id: String, isPDF: Bool, library: Library, keepView: Bool) {
+        Perf.count(keepView ? "open: read again" : "open: read")
         loadToken += 1
         let token = loadToken
         let cached = library.cachedDoc(id)
@@ -738,6 +739,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         NSLog("SNTitle: editing ended")
         if new != headTitle {
             headTitle = new
+            Perf.count("title: renamed")
             onTitle?(new)
         }
         updateHead()
@@ -764,6 +766,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             return
         }
         highlightSignature = sig
+        Perf.count("highlights: redrawn")
         paper.setHighlights(HighlightScan.paths(marks), now: force)
     }
 

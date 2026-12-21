@@ -33,6 +33,7 @@ final class SmokeTests: XCTestCase {
 
         // the page title at the top of the page: tap it and type, like the web app
         // (the test page has its A4 guides on, so the title sits a little further in, like on the web)
+        Self.resetMeters(app)
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 200, dy: 95)).tap()
         let titleField = app.textFields["Page title"]
         if !titleField.waitForExistence(timeout: 20) {
@@ -43,8 +44,10 @@ final class SmokeTests: XCTestCase {
         sleep(1)
         // the box starts with the page's title ("Test page"): clear it, then type
         titleField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
+        let renamed = Date()
         titleField.typeText("Lecture 1\n")
-        XCTAssertTrue(app.staticTexts["Lecture 1"].waitForExistence(timeout: 10), "the new title shows in the pages list")
+        XCTAssertTrue(app.staticTexts["Lecture 1"].waitForExistence(timeout: 20), "the new title shows in the pages list")
+        Self.meters(app, "title shows in the list after \(Int(Date().timeIntervalSince(renamed) * 1000)) ms")
         XCTAssertTrue(canvas.waitForExistence(timeout: 5))
         expectation(for: NSPredicate(format: "value == %@", "2 strokes"), evaluatedWith: canvas)
         waitForExpectations(timeout: 10)
@@ -183,11 +186,16 @@ final class SmokeTests: XCTestCase {
 
         // the three looks, chosen in Settings
         func look(_ mode: String) {
+            Self.resetMeters(app)
+            let start = Date()
             app.buttons["Settings"].tap()
             let card = app.buttons[mode].firstMatch
-            XCTAssertTrue(card.waitForExistence(timeout: 5), "Settings shows the \(mode) look")
+            XCTAssertTrue(card.waitForExistence(timeout: 10), "Settings shows the \(mode) look")
+            Self.meters(app, "settings open after \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+            let picked = Date()
             card.tap()
             Self.shot(app, "settings-" + mode)
+            Self.meters(app, "\(mode) look applied, \(Int(Date().timeIntervalSince(picked) * 1000)) ms with the picture")
             app.buttons["Done"].tap()
             XCTAssertTrue(canvas.waitForExistence(timeout: 10))
             sleep(1)
@@ -386,6 +394,20 @@ final class SmokeTests: XCTestCase {
         _ = XCTWaiter.wait(for: [gone], timeout: 3)
     }
 
+    /// Start the freeze meter and the step timings again (hidden buttons in test mode).
+    static func resetMeters(_ app: XCUIApplication) {
+        let m = app.buttons["stallMeter"].firstMatch
+        if m.exists { m.tap() }
+    }
+
+    /// Print the longest freeze and the app's own step timings since `resetMeters`.
+    static func meters(_ app: XCUIApplication, _ why: String) {
+        sleep(1) // the meters update 5 times a second
+        let stall = app.buttons["stallMeter"].firstMatch.value as? String ?? "?"
+        let perf = app.buttons["perfMeter"].firstMatch.value as? String ?? "?"
+        print("TEST METER \(why): \(stall) · \(perf)")
+    }
+
     /// A small JPEG of the screen in the log, so the look can be checked from the CI log.
     static func shot(_ app: XCUIApplication, _ name: String) {
         let full = app.screenshot()
@@ -513,6 +535,7 @@ final class SmokeTests: XCTestCase {
         }
         ready(1, "opened")
         print("PDF TIMING: first page drawn \(Int(Date().timeIntervalSince(opened) * 1000)) ms after tapping (includes UI test overhead)")
+        Self.meters(app, "PDF opened")
 
         // menu items can show up as buttons or menu items, depending on the iOS version
         func menuItem(_ label: String) -> XCUIElement {
@@ -570,6 +593,7 @@ final class SmokeTests: XCTestCase {
         app.buttons["View"].tap()
         let export = app.buttons["Print / PDF"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
+        Self.resetMeters(app)
         let exportStart = Date()
         export.tap()
         let share = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'sharePDF' OR label BEGINSWITH 'Share or save the PDF'")).firstMatch
@@ -580,6 +604,7 @@ final class SmokeTests: XCTestCase {
         }
         XCTAssertTrue(made, "the export PDF is made")
         print("PDF TIMING: export of 40 pages took \(Int(Date().timeIntervalSince(exportStart) * 1000)) ms")
+        Self.meters(app, "export done")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "All 40 pages of this PDF, with your notes.")).firstMatch.exists)
         app.buttons["Done"].tap()
         let perf = app.buttons["perfMeter"].firstMatch

@@ -69,6 +69,7 @@ final class PaperView: UIView {
     func clearHighlightPreview() { highlightView.clearPreview() }
 
     func build(doc: Doc, geometry g: PageGeometry, store: FileStore, print: PrintStyle? = nil) {
+        Perf.count(print == nil ? "paper: built" : "paper: built for export")
         printStyle = print
         subviews.forEach { $0.removeFromSuperview() }
         layer.sublayers?.forEach { $0.removeFromSuperlayer() }
@@ -408,6 +409,7 @@ final class TemplateView: UIView {
         TemplateDrawing.queue.async { [weak self] in
             // a newer size was asked for meanwhile (resizing it): this one is skipped
             guard latest.get() == key, let img = svg.image(scale: scale, invert: inv) else { return }
+            Perf.count("template: drawn")
             if !cacheKey.isEmpty { TemplateDrawing.keep(img, cacheKey) }
             DispatchQueue.main.async {
                 guard let self, self.drawnKey == key else { return }

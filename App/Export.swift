@@ -294,7 +294,10 @@ struct ExportSheet: View {
 
     private func make() async {
         file = nil; failed = false; step = (0, 0)
+        let start = CACurrentMediaTime()
+        Perf.count("export: started")
         let made = await editor.export(options: .init(white: white, rules: rules), title: title) { n, total in step = (n, total) }
+        Perf.note("export: tap to file", ms: (CACurrentMediaTime() - start) * 1000)
         count = made.cells.count
         numbers = made.cells.map(\.number)
         isPDF = made.cells.first?.isPDFPage ?? false
