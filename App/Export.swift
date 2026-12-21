@@ -37,8 +37,10 @@ enum PageExporter {
         NSLog("SNExport: start, %d sheets", cells.count)
         guard !cells.isEmpty else { return nil }
         let under = PaperView(), over = PaperView()
-        under.build(doc: doc, geometry: g, store: store, print: .init(part: .under, white: options.white, rules: options.rules))
-        over.build(doc: doc, geometry: g, store: store, print: .init(part: .over, white: options.white, rules: options.rules))
+        Perf.measure("export: paper views") {
+            under.build(doc: doc, geometry: g, store: store, print: .init(part: .under, white: options.white, rules: options.rules))
+            over.build(doc: doc, geometry: g, store: store, print: .init(part: .over, white: options.white, rules: options.rules))
+        }
 
         let data = NSMutableData()
         var first = CGRect(x: 0, y: 0, width: cells[0].pointWidth, height: cells[0].pointHeight)
@@ -75,9 +77,11 @@ enum PageExporter {
             ctx.setFillColor(paperColor)
             ctx.fill(cell)
             if !rules.isEmpty {
-                UIGraphicsPushContext(ctx)
-                for l in rules { l.render(in: ctx) }
-                UIGraphicsPopContext()
+                Perf.measure("export: rule lines on one sheet") {
+                    UIGraphicsPushContext(ctx)
+                    for l in rules { l.render(in: ctx) }
+                    UIGraphicsPopContext()
+                }
             }
             // 2 PDF pages, vector (background)
             if pdfPages.contains(where: { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h).intersects(cell) }) {
@@ -86,6 +90,8 @@ enum PageExporter {
             // 3 pictures and text, only what is on this sheet (views: main thread)
             let views = over.printViews.filter { $0.frame.intersects(cell) }
             if !views.isEmpty {
+                let viewsStart = CACurrentMediaTime()
+                defer { Perf.note("export: pictures and text on one sheet", ms: (CACurrentMediaTime() - viewsStart) * 1000) }
                 UIGraphicsPushContext(ctx)
                 for v in views {
                     ctx.saveGState()

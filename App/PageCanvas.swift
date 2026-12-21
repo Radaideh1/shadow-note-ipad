@@ -794,7 +794,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// A PDF of this page for sharing or printing (see `PageExporter`).
     func makeExport(options: PageExporter.Options, title: String, progress: (Int, Int) -> Void) async -> (url: URL?, cells: [ExportCell]) {
-        saveNow(wait: true)
+        Perf.measure("export: save first") { saveNow(wait: true) }
         guard let d = doc, let g = geometry, let library else { return (nil, []) }
         let cells = g.exportCells(doc: d)
         guard !cells.isEmpty else { return (nil, []) }
@@ -803,8 +803,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("export-" + UUID().uuidString.prefix(8), isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(PageExporter.fileName(title))
-        do { try data.write(to: url, options: .atomic) } catch { return (nil, cells) }
-        return (url, cells)
+        // a PDF of many pages is megabytes: written in the background
+        let written = await Task.detached(priority: .userInitiated) {
+            Perf.measure("export: write file (background)") { (try? data.write(to: url, options: .atomic)) != nil }
+        }.value
+        return (written ? url : nil, cells)
     }
 
     // MARK: tools

@@ -596,6 +596,10 @@ final class SmokeTests: XCTestCase {
         Self.resetMeters(app)
         let exportStart = Date()
         export.tap()
+        // the export window itself (its freeze is the window opening, before any PDF is made)
+        if app.navigationBars["Export"].waitForExistence(timeout: 10) {
+            Self.meters(app, "export window open after \(Int(Date().timeIntervalSince(exportStart) * 1000)) ms")
+        }
         let share = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'sharePDF' OR label BEGINSWITH 'Share or save the PDF'")).firstMatch
         let made = share.waitForExistence(timeout: 45)
         if !made {
