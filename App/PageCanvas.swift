@@ -1411,6 +1411,7 @@ extension PageCanvasHost {
         guard let id = selectedPicture, let d = doc else { return }
         switch a {
         case .done: deselectPicture()
+        case .edit, .open: break
         case .delete:
             let old = d.images
             deselectPicture()
