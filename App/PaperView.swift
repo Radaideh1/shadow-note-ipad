@@ -48,13 +48,7 @@ final class PaperView: UIView {
     /// Highlighters: one even, see-through layer under the text and the ink (drawn in tiles, see `HighlightLayerView`).
     let highlightView = HighlightLayerView()
 
-    struct HighlightStroke {
-        let path: CGPath
-        let color: UIColor
-        let width: CGFloat
-        /// the part left after the point eraser (nil = all of it)
-        let mask: CGPath?
-    }
+    typealias HighlightStroke = HighlightPath
 
     /// `now`: show them straight away (a page just opened) instead of swapping them in when drawn.
     func setHighlights(_ strokes: [HighlightStroke], now: Bool = false) {
@@ -147,14 +141,24 @@ final class PaperView: UIView {
         return max(UIScreen.main.scale, min(want, most))
     }
 
-    /// Re-render text sharply after zooming.
-    func setZoom(_ z: CGFloat) {
+    /// Re-render text and templates sharply after zooming: the ones on screen (`visible`, page units) now, the
+    /// others when you scroll to them (`sharpen`). Drawing every text box of a big page again at every zoom
+    /// took a long moment.
+    func setZoom(_ z: CGFloat, visible: CGRect? = nil) {
         zoomScale = z
-        for l in labels {
-            let s = Self.textScale(z, size: l.bounds.size)
+        sharpen(visible: visible)
+    }
+
+    /// Text and templates near `visible` (nil: all of them) drawn as sharply as the zoom needs.
+    func sharpen(visible: CGRect?) {
+        let near = visible.map { $0.insetBy(dx: -$0.width * 0.5, dy: -$0.height * 0.5) }
+        for l in labels where near.map({ l.frame.intersects($0) }) ?? true {
+            let s = Self.textScale(zoomScale, size: l.bounds.size)
             if l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
         }
-        for case let v as TemplateView in imageLayer.subviews { v.render(zoom: z) }
+        for case let v as TemplateView in imageLayer.subviews where near.map({ v.frame.intersects($0) }) ?? true {
+            v.render(zoom: zoomScale)
+        }
     }
 
     private func addRules(doc: Doc, geometry g: PageGeometry) {
@@ -215,8 +219,9 @@ final class PaperView: UIView {
                 guard let svg = TemplateView.parse(src) else { continue }
                 // drawn for dark pages: on light ones (and on white paper) the colours turn, unless it has real colours
                 let invert = o["keep"]?.truthy != true && (lightPage || printStyle?.white == true)
-                v = TemplateView(frame: frame, svg: svg, invert: invert, zoom: zoomScale, forPrint: printStyle != nil)
-            } else if let data = Self.dataURL(src), let img = UIImage(data: data) {
+                v = TemplateView(frame: frame, svg: svg, invert: invert, zoom: zoomScale, forPrint: printStyle != nil, source: sourceKey(src))
+            } else if let img = PictureCache.image(src) {
+                // decoded once (usually in the background while the page was read), not at every rebuild
                 let iv = UIImageView(frame: frame)
                 iv.image = img
                 iv.contentMode = .scaleToFill
@@ -260,10 +265,7 @@ final class PaperView: UIView {
         return UIColor(red: CGFloat(p.0), green: CGFloat(p.1), blue: CGFloat(p.2), alpha: a)
     }
 
-    static func dataURL(_ src: String) -> Data? {
-        guard let comma = src.firstIndex(of: ",") else { return nil }
-        return Data(base64Encoded: String(src[src.index(after: comma)...]), options: .ignoreUnknownCharacters)
-    }
+    static func dataURL(_ src: String) -> Data? { PictureCache.dataURL(src) }
 
     /// The text blocks as plain lines and where they are (for making a template from part of the page).
     private(set) var textParts: [Templates.TextPart] = []
@@ -361,20 +363,18 @@ final class PaperView: UIView {
 final class TemplateView: UIView {
     let svg: SVGImage
     let invert: Bool
+    /// which template it is (drawn pictures are kept under it)
+    private let source: String
     private var drawnKey = ""
+    private let latest = Latest()
 
-    private static let cache = NSCache<NSString, SVGImage>()
     /// Read once per template (the same template is often on many pages).
-    static func parse(_ src: String) -> SVGImage? {
-        if let s = cache.object(forKey: src as NSString) { return s }
-        guard let s = SVGImage(dataURL: src) else { return nil }
-        cache.setObject(s, forKey: src as NSString)
-        return s
-    }
+    static func parse(_ src: String) -> SVGImage? { TemplateCache.parse(src) }
 
-    init(frame: CGRect, svg: SVGImage, invert: Bool, zoom: CGFloat, forPrint: Bool) {
+    init(frame: CGRect, svg: SVGImage, invert: Bool, zoom: CGFloat, forPrint: Bool, source: String = "") {
         self.svg = svg
         self.invert = invert
+        self.source = source
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
@@ -386,6 +386,8 @@ final class TemplateView: UIView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     /// Draw it as many pixels as the screen shows (up to 4096 on its long side), only when that changes.
+    /// Drawn in the background (a big template took a moment on the main thread, at every zoom and while
+    /// resizing it); the picture it had stays, stretched, until the new one is ready.
     func render(zoom: CGFloat) {
         guard svg.width > 0, bounds.width > 0 else { return }
         let screen = window?.screen.scale ?? UIScreen.main.scale
@@ -396,14 +398,27 @@ final class TemplateView: UIView {
         let key = "\(s)|\(invert)"
         guard key != drawnKey else { return }
         drawnKey = key
-        svg.invert = invert
-        layer.contents = svg.image(scale: s)
+        let cacheKey = source.isEmpty ? "" : source + "|" + key
+        if !cacheKey.isEmpty, let img = TemplateDrawing.cached(cacheKey) {
+            layer.contents = img
+            return
+        }
+        let svg = self.svg, inv = invert, latest = self.latest, scale = s
+        latest.set(key)
+        TemplateDrawing.queue.async { [weak self] in
+            // a newer size was asked for meanwhile (resizing it): this one is skipped
+            guard latest.get() == key, let img = svg.image(scale: scale, invert: inv) else { return }
+            if !cacheKey.isEmpty { TemplateDrawing.keep(img, cacheKey) }
+            DispatchQueue.main.async {
+                guard let self, self.drawnKey == key else { return }
+                self.layer.contents = img
+            }
+        }
     }
 
     /// For the PDF export: the template as lines and text, not pixels.
     func drawVector(in ctx: CGContext) {
-        svg.invert = invert
-        svg.draw(in: ctx, size: bounds.size)
+        svg.draw(in: ctx, size: bounds.size, invert: invert)
     }
 }
 

@@ -52,6 +52,8 @@ struct PageCanvas: UIViewRepresentable {
     /// 0 = left (or the only page), 1 = right in split view
     var side = 0
     let state: PageState
+    /// something the lists show was saved (your templates)
+    var onLibraryChanged: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> PageCanvasHost {
         let h = PageCanvasHost(frame: .zero)
@@ -68,7 +70,9 @@ struct PageCanvas: UIViewRepresentable {
         h.state = state
         state.host = h
         h.onSaved = onSaved
+        h.onLibraryChanged = onLibraryChanged
         h.onTitle = onTitle
+        Perf.count("page updates")
         h.setHead(title: title, created: created)
         h.apply(setup)
         h.setFingerDraws(fingerDraws)
@@ -84,7 +88,7 @@ struct PageCanvas: UIViewRepresentable {
 
     static func dismantleUIView(_ h: PageCanvasHost, coordinator: ()) {
         h.endTextEdit()
-        h.saveNow()
+        h.saveNow(wait: true)
         h.editor?.unregister(h)
     }
 }
@@ -103,7 +107,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var library: Library?
     private var doc: Doc?
     private var geometry: PageGeometry?
-    private var originals: InkConvert.Originals = [:]
+    /// turns the drawing into saved strokes in the background, one save after another
+    private let inkSaver = InkSaver()
     private var auto: UIColor = PageTheme.inkOnDark
     private var setup: ToolSetup?
     private var reading = false
@@ -212,6 +217,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var keyboardTop: CGFloat?
 
     var onSaved: (() -> Void)?
+    var onLibraryChanged: (() -> Void)?
     weak var editor: Editor?
     /// this page's PDF pill, pages panel and title box
     weak var state: PageState?
@@ -313,7 +319,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    @objc private func appWillResign() { endTextEdit(); saveNow() }
+    @objc private func appWillResign() { endTextEdit(); saveNow(wait: true) }
 
     /// Undo goes back up to 200 steps on the open page (and starts again on each page), so it can't grow forever.
     override func didMoveToWindow() {
@@ -332,54 +338,65 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func load(pageId: String, isPDF: Bool, library: Library) {
         guard pageId != self.pageId else { return }
         endTextEdit()
-        saveNow()
+        // the page you leave is saved now, completely
+        saveNow(wait: true)
         self.pageId = pageId
         self.library = library
-        loadToken += 1
-        let token = loadToken
         doc = nil
         dirty = false
         canvas.isUserInteractionEnabled = false
-        let cached = library.cachedDoc(pageId)
+        read(pageId, isPDF: isPDF, library: library, keepView: false)
+    }
+
+    /// Read the page and make it ready (ink, highlighters, pictures) in the background, then show it.
+    private func read(_ id: String, isPDF: Bool, library: Library, keepView: Bool) {
+        loadToken += 1
+        let token = loadToken
+        let cached = library.cachedDoc(id)
         let store = library.store, device = library.device
         let themeLight = PageTheme.paper.lightness > 0.5
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let d = cached ?? store.loadDoc(id: pageId) ?? Doc(id: pageId, device: device)
-            let auto = PageInk.auto(for: d.paper, themeLight: themeLight)
-            let loaded = InkConvert.drawing(from: d.strokes, auto: auto)
+            let start = CACurrentMediaTime()
+            let d = cached ?? store.loadDoc(id: id) ?? Doc(id: id, device: device)
+            let prepared = PreparedPage(d, auto: PageInk.auto(for: d.paper, themeLight: themeLight))
+            Perf.note("open: read and prepare (background)", ms: (CACurrentMediaTime() - start) * 1000)
             DispatchQueue.main.async {
-                guard let self, self.loadToken == token else { return }
-                self.show(d, isPDF: isPDF, keepView: false, prepared: loaded)
+                guard let self, self.loadToken == token, self.pageId == id else { return }
+                // a newer copy arrived, but you wrote here meanwhile: yours stays (and is sent)
+                if keepView && (self.dirty || self.inkSaver.busy || self.textBox != nil) { return }
+                Perf.measure("open: show") { self.show(d, isPDF: isPDF, keepView: keepView, prepared: prepared) }
             }
         }
     }
 
     /// Something arrived from the server: show it, unless you are in the middle of writing here.
+    /// Asking costs nothing: the library knows when each page last changed without reading it.
     func reloadIfChanged(revision: Int) {
-        guard revision != lastRevision, textBox == nil else { return }
+        guard revision != lastRevision, textBox == nil, doc != nil else { return }
         lastRevision = revision
         guard let id = pageId, let library, let cur = doc else { return }
-        if let fresh = library.doc(id), fresh.updatedAt != cur.updatedAt, !dirty {
-            show(fresh, isPDF: geometry?.isPDF ?? false, keepView: true)
+        if let stamp = library.docStamp(id), stamp != cur.updatedAt, !dirty, !inkSaver.busy {
+            read(id, isPDF: geometry?.isPDF ?? false, library: library, keepView: true)
         } else if paper.pdf.filesArrived(library.store), let g = geometry {
             // a PDF this page shows has just come from the server
             paper.build(doc: cur, geometry: g, store: library.store)
         }
     }
 
-    private func show(_ d: Doc, isPDF: Bool, keepView: Bool, prepared: InkConvert.Loaded? = nil) {
+    private func show(_ d: Doc, isPDF: Bool, keepView: Bool, prepared: PreparedPage) {
         guard let library else { return }
         canvas.isUserInteractionEnabled = true
         doc = d
         let g = PageGeometry(doc: d, isPDFPage: isPDF)
         geometry = g
         auto = Self.autoInk(for: d.paper)
-        paper.build(doc: d, geometry: g, store: library.store)
+        Perf.measure("open: paper") { paper.build(doc: d, geometry: g, store: library.store) }
         if isActive { editor?.paper = d.paper }
         updateHead()
         pdfShown(reset: true)
 
-        setDrawingQuietly(prepared ?? InkConvert.drawing(from: d.strokes, auto: auto))
+        Perf.measure("open: ink") { setDrawingQuietly(prepared.loaded, count: prepared.strokeCount,
+                                                      highlights: (prepared.highlightSignature, prepared.highlights)) }
         canvas.undoManager?.removeAllActions()
         dirty = false
         if let sel = selectedPicture, !d.images.contains(where: { $0["id"]?.string == sel }) || !keepView { deselectPicture() }
@@ -388,17 +405,31 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
         DispatchQueue.main.async { [weak self] in self?.letTitleTapGoFirst() }
+        // it changed again while it was being read: read the newest copy
+        if let stamp = library.docStamp(d.id), stamp != d.updatedAt, !keepView {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pageId == d.id, !self.dirty, !self.inkSaver.busy, self.textBox == nil else { return }
+                self.read(d.id, isPDF: isPDF, library: library, keepView: true)
+            }
+        }
     }
 
     /// Put a drawing on the canvas without counting it as your writing; re-applies the pen (its "auto" colour may change).
-    private func setDrawingQuietly(_ loaded: InkConvert.Loaded) {
+    /// `count` and `highlights`: already worked out in the background (opening a page), so they are not done here.
+    private func setDrawingQuietly(_ loaded: InkConvert.Loaded, count: Int? = nil, highlights: (Int, [HighlightPath])? = nil) {
         loading = true
-        originals = loaded.originals
+        inkSaver.reset(loaded.originals)
         canvas.drawing = loaded.drawing
         lastDrawing = loaded.drawing
+        lastStrokeCount = count
         DispatchQueue.main.async { [weak self] in self?.loading = false }
         if let s = setup { setup = nil; apply(s) }
-        refreshHighlights(force: true)
+        if let h = highlights {
+            highlightSignature = h.0
+            paper.setHighlights(h.1, now: true)
+        } else {
+            refreshHighlights(force: true)
+        }
     }
 
     static func autoInk(for paper: [String: JSON]) -> UIColor {
@@ -440,10 +471,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.setZoomScale(zoom, animated: false)
         canvas.contentSize = CGSize(width: size.width * zoom, height: size.height * zoom)
         paper.transform = CGAffineTransform(scaleX: zoom, y: zoom)
-        paper.setZoom(zoom)
         let maxX = max(0, canvas.contentSize.width - canvas.bounds.width)
         let maxY = max(0, canvas.contentSize.height - canvas.bounds.height)
         canvas.contentOffset = CGPoint(x: min(max(offset.x, 0), maxX), y: min(max(offset.y, 0), maxY))
+        paper.setZoom(zoom, visible: visibleRect)
         let pct = Int((zoom * 100).rounded())
         if isActive, editor?.zoomPercent != pct { editor?.zoomPercent = pct }
         visibleChanged(settled: true)
@@ -492,10 +523,22 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         b.accessibilityLabel = "Stall meter"
         b.addAction(UIAction { _ in HangWatch.reset() }, for: .touchUpInside)
         addSubview(b)
-        let t = Timer(timeInterval: 0.2, repeats: true) { [weak b] timer in
+        // the longest time each heavy step took (see `Perf`); starts again with the stall count
+        let perf = UIButton(type: .custom)
+        perf.frame = CGRect(x: 30, y: bounds.height - 30, width: 30, height: 30)
+        perf.autoresizingMask = [.flexibleTopMargin, .flexibleRightMargin]
+        perf.backgroundColor = UIColor.blue.withAlphaComponent(0.05)
+        perf.isAccessibilityElement = true
+        perf.accessibilityIdentifier = "perfMeter"
+        perf.accessibilityLabel = "Perf meter"
+        addSubview(perf)
+        b.addAction(UIAction { _ in Perf.reset() }, for: .touchUpInside)
+        let t = Timer(timeInterval: 0.2, repeats: true) { [weak b, weak perf] timer in
             guard let b else { timer.invalidate(); return }
             let v = "stall \(HangWatch.maxMs)"
             if b.accessibilityValue != v { b.accessibilityValue = v }
+            let pv = Perf.summary
+            if perf?.accessibilityValue != pv { perf?.accessibilityValue = pv }
         }
         RunLoop.main.add(t, forMode: .common)
     }
@@ -546,20 +589,21 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         if Self.uiTest { HangWatch.reset() }
         canvas.setContentOffset(CGPoint(x: x, y: y), animated: false)
         visibleChanged(settled: true)
+        paper.sharpen(visible: visibleRect)
         remember()
         updatePDFStatus()
     }
 
     /// Put a PDF on this (ordinary) page where you are looking, like the web app's "PDF into this page".
     func insertPDF(fileId: String, name: String, pages: [[Double]]) {
-        guard var d = doc, let library else { return }
+        guard doc != nil, let library else { return }
+        let ink = inkSinceSave()
+        guard var d = doc else { return }
+        if let ink { d.strokes = ink }
         let vis = visibleRect
         let cellW = geometry?.cellWidth ?? Paper.a4Width
         let w = min(794, max(320, cellW - 80))
         let entry = Library.pdfEntry(fileId: fileId, name: name, x: Double(max(0, vis.minX) + 40).rounded(), y: Double(max(0, vis.minY) + 40).rounded(), w: w, pages: pages)
-        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
-        d.strokes = current.strokes
-        originals = current.originals
         d.raw["pdfs"] = .array(d.pdfs + [entry])
         doc = d
         let g = PageGeometry(doc: d, isPDFPage: geometry?.isPDF ?? false)
@@ -650,6 +694,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             canvas.drawing = PKDrawing(strokes: strokes)
             lastDrawing = canvas.drawing
             DispatchQueue.main.async { [weak self] in self?.loading = false }
+            refreshHighlights()
         }
         beginTitleEdit()
     }
@@ -711,33 +756,15 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// Draw the highlighter strokes in the highlight layer (one even layer, under the writing).
     /// `strokes`: the drawing's strokes when the caller already has them (reading them is O(n) each time).
     private func refreshHighlights(force: Bool = false, strokes: [PKStroke]? = nil) {
-        let marks = (strokes ?? canvas.drawing.strokes).filter { $0.ink.inkType == .marker }
-        // a cheap fingerprint of the highlighters (count, places, cut by the eraser) instead of a long string
-        var h = Hasher()
-        h.combine(marks.count)
-        for m in marks {
-            let b = m.renderBounds
-            h.combine(b.minX); h.combine(b.minY); h.combine(b.width); h.combine(b.height); h.combine(m.mask == nil)
-        }
-        let sig = h.finalize()
+        let marks = HighlightScan.markers(strokes ?? canvas.drawing.strokes)
+        let sig = HighlightScan.signature(marks)
         guard force || sig != highlightSignature else {
             // no highlighter came or went: a preview left over (a stroke PencilKit dropped) goes
             paper.previewHighlight(nil, color: .clear, width: 1)
             return
         }
         highlightSignature = sig
-        paper.setHighlights(marks.map { s in
-            let path = CGMutablePath()
-            var first = true
-            for p in s.path {
-                let l = p.location.applying(s.transform)
-                if first { path.move(to: l); first = false } else { path.addLine(to: l) }
-            }
-            if s.path.count == 1, let p = s.path.first { path.addLine(to: p.location.applying(s.transform)) }
-            var t = s.transform
-            let mask = s.mask.flatMap { $0.cgPath.copy(using: &t) }
-            return PaperView.HighlightStroke(path: path, color: s.ink.color, width: s.path.first?.size.width ?? 18, mask: mask)
-        }, now: force)
+        paper.setHighlights(HighlightScan.paths(marks), now: force)
     }
 
     /// The highlighter stroke being drawn, shown right away in the same layer.
@@ -764,7 +791,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// A PDF of this page for sharing or printing (see `PageExporter`).
     func makeExport(options: PageExporter.Options, title: String, progress: (Int, Int) -> Void) async -> (url: URL?, cells: [ExportCell]) {
-        saveNow()
+        saveNow(wait: true)
         guard let d = doc, let g = geometry, let library else { return (nil, []) }
         let cells = g.exportCells(doc: d)
         guard !cells.isEmpty else { return (nil, []) }
@@ -922,6 +949,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        // a drawing the app put there itself (a page opened, a dot taken away): whoever did it sets the rest
+        if loading { return }
+        Perf.measure("ink: stroke handled") { drawingChanged() }
+    }
+
+    private func drawingChanged() {
         let before = lastDrawing
         let now = canvas.drawing
         // the stroke lists are read once here: each read builds an array of every stroke on the page
@@ -930,7 +963,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         lastDrawing = now
         lastStrokeCount = strokes.count
         refreshHighlights(strokes: strokes)
-        guard !loading else { return }
         if strokes.count > beforeCount { lastStrokeAt = Date() }
         if strokes.count == beforeCount + 1, let stroke = strokes.last,
            afterNewStroke(stroke, before: before) {
@@ -952,6 +984,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
                 canvas.drawing = before
                 lastDrawing = before
                 DispatchQueue.main.async { [weak self] in self?.loading = false }
+                refreshHighlights()
                 return true
             }
         }
@@ -1156,10 +1189,11 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Change one paper setting (rule lines, colour, A4 guides, direction, page colour) and save.
     func setPaper(_ key: String, _ value: JSON) {
-        guard var d = doc, let library else { return }
+        guard doc != nil, let library else { return }
         let oldAuto = auto
-        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: oldAuto)
-        d.strokes = current.strokes
+        let ink = inkSinceSave()
+        guard var d = doc else { return }
+        if let ink { d.strokes = ink }
         var p = d.paper
         p[key] = value
         d.raw["paper"] = .object(p)
@@ -1172,10 +1206,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         updateHead()
         pdfShown(reset: false)
         if auto != oldAuto {
-            // ink in the paper's colour follows the new page colour
-            setDrawingQuietly(InkConvert.drawing(from: current.strokes, auto: auto))
-        } else {
-            originals = current.originals
+            // ink in the paper's colour follows the new page colour (`d.strokes` is the ink as it is now)
+            setDrawingQuietly(InkConvert.drawing(from: d.strokes, auto: auto))
         }
         fitContent(reset: false)
         dirty = true
@@ -1222,28 +1254,57 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: w)
     }
 
-    func saveNow() {
+    /// Save the page. The ink is turned into saved strokes in the background and the file is written in the
+    /// background, so writing never waits for it. `wait`: finish everything now (leaving the page, the app going
+    /// away, export).
+    func saveNow(wait: Bool = false) {
         saveWork?.cancel(); saveWork = nil
-        guard dirty, let library, var d = doc else { return }
-        let saved = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
-        d.strokes = saved.strokes
-        originals = saved.originals
+        guard dirty, let library, let id = pageId, doc != nil else {
+            if wait { inkSaver.finish() }
+            return
+        }
         dirty = false
+        let drawing = canvas.drawing
+        if wait {
+            let strokes = Perf.measure("save: now") { inkSaver.convertNow(drawing, auto: auto) }
+            finishSave(strokes, pageId: id, library: library)
+        } else {
+            Perf.measure("save: start") {
+                inkSaver.convert(drawing, auto: auto) { [weak self] strokes in
+                    Perf.measure("save: finish") { self?.finishSave(strokes, pageId: id, library: library) }
+                }
+            }
+        }
+    }
+
+    /// The ink written since the page was last saved, as saved strokes (nil: the page already has all of it).
+    /// For the few changes that work out the page's size again, which follows the ink.
+    private func inkSinceSave() -> [Stroke]? {
+        guard dirty || inkSaver.busy else { return nil }
+        return inkSaver.convertNow(canvas.drawing, auto: auto)
+    }
+
+    /// The ink is ready: put it into the page as it is now (pictures and text may have changed meanwhile) and write it.
+    private func finishSave(_ strokes: [Stroke], pageId id: String, library: Library) {
+        guard var d = (doc?.id == id ? doc : library.doc(id)) else { return }
+        d.strokes = strokes
         // the file is written in the background; iOS is asked for time to finish if the app is closing
         var task = UIBackgroundTaskIdentifier.invalid
         task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
-        doc = library.saveLocalInBackground(d) { [weak self] ok in
-            if !ok { self?.dirty = true }
+        let saved = library.saveLocalInBackground(d) { [weak self] ok in
+            if !ok, self?.pageId == id { self?.dirty = true }
             self?.onSaved?()
             UIApplication.shared.endBackgroundTask(task)
         }
+        if doc?.id == id { doc = saved }
         updateAccessibility()
     }
 
     /// For VoiceOver and the automatic tests: how many strokes the page has.
     private func updateAccessibility(strokeCount: Int? = nil) {
         let pics = doc?.images.count ?? 0
-        a11y.accessibilityValue = "\(strokeCount ?? canvas.drawing.strokes.count) strokes" + (pics > 0 ? ", \(pics) picture\(pics == 1 ? "" : "s")" : "")
+        let n = strokeCount ?? lastStrokeCount ?? canvas.drawing.strokes.count
+        a11y.accessibilityValue = "\(n) strokes" + (pics > 0 ? ", \(pics) picture\(pics == 1 ? "" : "s")" : "")
     }
 
     // MARK: zoom and scroll
@@ -1269,7 +1330,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         guard scrollView === canvas else { return }
-        paper.setZoom(scale)
+        Perf.measure("zoom: sharpen") { paper.setZoom(scale, visible: visibleRect) }
         layoutTextBox(sharpen: true)
         // the ribbon's zoom number changes when the pinch ends (changing it every frame redrew the ribbon)
         let pct = Int((scale * 100).rounded())
@@ -1278,12 +1339,19 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         remember()
     }
 
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { guard scrollView === canvas else { return }; visibleChanged(settled: true); remember() }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { guard scrollView === canvas else { return }; scrollSettled() }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         guard scrollView === canvas else { return }
-        if !decelerate { visibleChanged(settled: true); remember() }
+        if !decelerate { scrollSettled() }
     }
-    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { visibleChanged(settled: true); remember() }
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { scrollSettled() }
+
+    /// Scrolling stopped: PDF pages and text that came into view are drawn sharply.
+    private func scrollSettled() {
+        visibleChanged(settled: true)
+        paper.sharpen(visible: visibleRect)
+        remember()
+    }
 
     private func remember() {
         guard let id = pageId else { return }
@@ -1447,9 +1515,6 @@ extension PageCanvasHost {
             um.setActionName(name)
         }
         d.raw["images"] = .array(images)
-        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
-        d.strokes = current.strokes
-        originals = current.originals
         doc = d
         if rebuild { paper.rebuildImages(d) }
         if let sel = selectedPicture {
@@ -1497,7 +1562,7 @@ extension PageCanvasHost {
         let a = pagePoint(r.origin), b = pagePoint(CGPoint(x: r.maxX, y: r.maxY))
         let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
         // ink mostly inside the box, pictures and text whose middle is inside it
-        let strokes = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto).strokes.filter { s in
+        let strokes = inkSaver.convertNow(canvas.drawing, auto: auto).filter { s in
             let n = s.pointCount
             guard n > 0 else { return false }
             var inside = 0
@@ -1519,7 +1584,7 @@ extension PageCanvasHost {
             var lib = library.doc(Templates.libraryId) ?? Doc(id: Templates.libraryId, device: library.device)
             _ = Templates.addMine(made, name: alert?.textFields?.first?.text ?? "", to: &lib)
             try? library.saveLocal(lib)
-            self.onSaved?()
+            self.onLibraryChanged?()
             self.endTemplatePick()
             self.editor?.notice = "Saved to My templates — Insert › Templates"
         })
@@ -1646,9 +1711,6 @@ extension PageCanvasHost: UITextViewDelegate {
                 if blocks.contains(where: { $0["id"]?.string == sel }) { layoutBlockBox() } else { deselectBlock() }
             }
         }
-        let current = InkConvert.strokes(from: canvas.drawing, originals: originals, auto: auto)
-        d.strokes = current.strokes
-        originals = current.originals
         doc = d
         paper.rebuildText(d)
         markChanged()

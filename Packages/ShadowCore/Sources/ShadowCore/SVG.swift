@@ -71,6 +71,24 @@ public final class SVGImage {
         ctx.restoreGState()
     }
 
+    /// one drawing at a time (`invert` is set for each one)
+    private let drawLock = NSLock()
+
+    /// `image(scale:)` with the colours turned or not. Safe from any thread: the app draws templates in the
+    /// background while the same template may be drawn elsewhere.
+    public func image(scale: CGFloat, invert inv: Bool) -> CGImage? {
+        drawLock.lock(); defer { drawLock.unlock() }
+        invert = inv
+        return image(scale: scale)
+    }
+
+    /// `draw(in:size:)` with the colours turned or not, safe from any thread.
+    public func draw(in ctx: CGContext, size: CGSize, invert inv: Bool) {
+        drawLock.lock(); defer { drawLock.unlock() }
+        invert = inv
+        draw(in: ctx, size: size)
+    }
+
     /// A bitmap of the picture, `scale` pixels per point, transparent around it.
     public func image(scale: CGFloat) -> CGImage? {
         let w = max(1, Int((width * scale).rounded(.up))), h = max(1, Int((height * scale).rounded(.up)))

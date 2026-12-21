@@ -6,7 +6,7 @@ public final class Library: @unchecked Sendable {
     public enum Kind: String, Sendable { case items, docs, files }
 
     public let store: FileStore
-    public private(set) var items: [String: Item] = [:]
+    public private(set) var items: [String: Item] = [:] { didSet { childIndex = nil } }
     public private(set) var state: FileStore.State
     public private(set) var pendingItems: Set<String>
     public private(set) var pendingDocs: Set<String>
@@ -21,6 +21,14 @@ public final class Library: @unchecked Sendable {
     private var writing: [String: Int] = [:]
     private let cacheLimit = 6
     private let io = DispatchQueue(label: "shadow-note.save", qos: .userInitiated)
+    /// `updatedAt` of every page changed since the app started (saved here or arrived from the server), so the
+    /// screen can tell whether the open page changed without reading it from disk
+    private var stamps: [String: Double] = [:]
+    /// children of each parent, in order (built on first use after a change; "" = the bags)
+    private var childIndex: [String: [Item]]?
+    /// `batch` is running: the sync state file is written once at its end
+    private var holding = 0
+    private var needsPersist = false
 
     public init(store: FileStore) {
         self.store = store
@@ -38,11 +46,18 @@ public final class Library: @unchecked Sendable {
     // MARK: reading the tree
 
     /// Children of a parent (nil = the bags), not deleted, in order.
+    /// The lists screens ask for this many times per redraw: all of them are made in one pass after a change.
     public func children(of parentId: String?) -> [Item] {
-        items.values
-            .filter { $0.parentId == parentId && !$0.deleted }
-            .sorted { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order }
+        if childIndex == nil {
+            var idx: [String: [Item]] = [:]
+            for it in items.values where !it.deleted { idx[Self.parentKey(it.parentId), default: []].append(it) }
+            for k in Array(idx.keys) { idx[k]?.sort { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order } }
+            childIndex = idx
+        }
+        return childIndex?[Self.parentKey(parentId)] ?? []
     }
+
+    private static func parentKey(_ id: String?) -> String { id.map { "#" + $0 } ?? "" }
 
     /// Everything in the Recycle bin, most recently deleted first.
     public func deletedItems() -> [Item] {
@@ -147,6 +162,10 @@ public final class Library: @unchecked Sendable {
     /// The page if it is in memory (nil: read it from `store`, which may be done on any thread).
     public func cachedDoc(_ id: String) -> Doc? { docCache[id] }
 
+    /// When the page last changed, if it changed since the app started (nil: it is as it was on disk then).
+    /// Free to ask: nothing is read.
+    public func docStamp(_ id: String) -> Double? { stamps[id] }
+
     /// Save a page changed on this iPad without making you wait: the file is written in the background,
     /// `done` runs on the main thread when it is on disk. Returns the page as saved.
     @discardableResult
@@ -173,6 +192,7 @@ public final class Library: @unchecked Sendable {
 
     /// Keep this copy as the newest one in memory.
     private func remember(_ d: Doc) {
+        stamps[d.id] = d.updatedAt
         docCache[d.id] = d
         cacheOrder.removeAll { $0 == d.id }
         cacheOrder.append(d.id)
@@ -252,6 +272,7 @@ public final class Library: @unchecked Sendable {
            !isNewer(updatedAt: incoming.updatedAt, dev: incoming.dev, than: cur.updatedAt, dev: cur.dev) { return false }
         try store.save(incoming)
         if writing[incoming.id] == nil { forget(incoming.id) } else { remember(incoming) }
+        stamps[incoming.id] = incoming.updatedAt
         return true
     }
 
@@ -305,7 +326,16 @@ public final class Library: @unchecked Sendable {
         persist()
     }
 
+    /// Many changes at once (a batch from the server): the sync state file is written once, at the end.
+    public func batch(_ body: () -> Void) {
+        holding += 1
+        body()
+        holding -= 1
+        if holding == 0 && needsPersist { needsPersist = false; persist() }
+    }
+
     private func persist() {
+        if holding > 0 { needsPersist = true; return }
         state.pendingItems = pendingItems.sorted()
         state.pendingDocs = pendingDocs.sorted()
         state.pendingFiles = pendingFiles.sorted()

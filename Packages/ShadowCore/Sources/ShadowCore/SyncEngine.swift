@@ -21,6 +21,8 @@ public final class SyncEngine {
     public var onStatus: ((Status) -> Void)?
     /// Called when something arrived from the server and was saved.
     public var onLibraryChange: (() -> Void)?
+    /// Called when the server confirmed what we sent (fewer changes are waiting).
+    public var onAcknowledged: (() -> Void)?
 
     /// A push is on its way and not acknowledged yet.
     public private(set) var busy = false
@@ -81,6 +83,11 @@ public final class SyncEngine {
 
     /// A message already read from its text (the app reads big messages in the background).
     public func receive(message m: JSON) {
+        // a batch changes many things: the sync state file is written once, not once per thing
+        library.batch { handle(m) }
+    }
+
+    private func handle(_ m: JSON) {
         guard let t = m["t"]?.string else { return }
         switch t {
         case "error":
@@ -100,6 +107,7 @@ public final class SyncEngine {
             if let newer = m["newer"] { apply(newer) }
             if let r = m["rev"]?.double { library.setSyncRev(r) }
             if library.hasPending { push() } else if status == .syncing { status = .ok }
+            onAcknowledged?()
         case "file":
             saveFile(m)
         default:
@@ -110,14 +118,15 @@ public final class SyncEngine {
     // MARK: sending our changes
 
     /// Send the next group of pending changes, if the connection is ready and nothing is on its way.
+    /// Pages and files are read and turned into text on `encodeQueue` when there is one: a busy page or a PDF
+    /// is a lot of work, and the screen keeps going meanwhile.
     public func push() {
         guard !busy, transport != nil else { return }
         switch status {
         case .ok, .syncing: break
         default: return
         }
-        var items: [JSON] = [], docs: [JSON] = [], files: [JSON] = []
-
+        var items: [JSON] = []
         for id in library.pendingItems.sorted().prefix(300) {
             if let it = library.items[id] {
                 items.append(it.json); sent["items:" + id] = it.updatedAt
@@ -125,26 +134,72 @@ public final class SyncEngine {
                 library.clearPending(.items, id)
             }
         }
-        var weight = 0
-        for id in library.pendingDocs.sorted() {
-            guard let d = library.doc(id) else { library.clearPending(.docs, id); continue }
-            docs.append(d.json); sent["docs:" + id] = d.updatedAt
-            weight += d.strokes.count + d.blocks.count
-            if docs.count >= maxDocsPerPush || weight > 4000 { break }
-        }
-        for id in library.pendingFiles.sorted().prefix(2) {
-            guard let meta = library.store.fileMeta(id: id), let url = library.store.fileURL(id: id),
-                  let bytes = try? Data(contentsOf: url) else { library.clearPending(.files, id); continue }
-            files.append(.object(["id": .string(id), "name": .string(meta.name), "type": .string(meta.type),
-                                  "data": .string(bytes.base64EncodedString())]))
-        }
-        if items.isEmpty && docs.isEmpty && files.isEmpty {
+        let docIds = library.pendingDocs.sorted()
+        let fileIds = Array(library.pendingFiles.sorted().prefix(2))
+        if items.isEmpty && docIds.isEmpty && fileIds.isEmpty {
             if status == .syncing { status = .ok }
             return
         }
         busy = true; busySince = Date()
         status = .syncing
-        send(.object(["t": "push", "items": .array(items), "docs": .array(docs), "files": .array(files)]))
+
+        // pages open here are taken from memory (the newest copy); the rest are read from their files
+        var cached: [String: Doc] = [:]
+        for id in docIds { if let d = library.cachedDoc(id) { cached[id] = d } }
+        let store = library.store, maxDocs = maxDocsPerPush
+        let make: () -> Outgoing = {
+            var out = Outgoing()
+            var docs: [JSON] = [], files: [JSON] = []
+            var weight = 0
+            for id in docIds {
+                guard let d = cached[id] ?? store.loadDoc(id: id) else { out.missingDocs.append(id); continue }
+                docs.append(d.json); out.docs.append((id, d.updatedAt))
+                weight += d.strokes.count + d.blocks.count
+                if docs.count >= maxDocs || weight > 4000 { break }
+            }
+            for id in fileIds {
+                guard let meta = store.fileMeta(id: id), let url = store.fileURL(id: id),
+                      let bytes = try? Data(contentsOf: url) else { out.missingFiles.append(id); continue }
+                files.append(.object(["id": .string(id), "name": .string(meta.name), "type": .string(meta.type),
+                                      "data": .string(bytes.base64EncodedString())]))
+            }
+            if !(items.isEmpty && docs.isEmpty && files.isEmpty) {
+                let m: JSON = .object(["t": "push", "items": .array(items), "docs": .array(docs), "files": .array(files)])
+                out.text = (try? m.data()).flatMap { String(data: $0, encoding: .utf8) }
+            }
+            return out
+        }
+        let conn = connection
+        let finish: (Outgoing) -> Void = { [weak self] out in
+            // made for a connection that has closed since: not sent on the next one
+            guard let self, self.connection == conn else { return }
+            for id in out.missingDocs { self.library.clearPending(.docs, id) }
+            for id in out.missingFiles { self.library.clearPending(.files, id) }
+            for (id, at) in out.docs { self.sent["docs:" + id] = at }
+            guard let text = out.text, let transport = self.transport else {
+                self.busy = false; self.busySince = nil
+                if self.status == .syncing { self.status = .ok }
+                return
+            }
+            transport.send(text)
+        }
+        if let q = encodeQueue {
+            q.async {
+                let out = make()
+                DispatchQueue.main.async { finish(out) }
+            }
+        } else {
+            finish(make())
+        }
+    }
+
+    /// A push made ready to send.
+    private struct Outgoing {
+        var text: String?
+        /// pages in it and the copy sent (`updatedAt`)
+        var docs: [(String, Double)] = []
+        var missingDocs: [String] = []
+        var missingFiles: [String] = []
     }
 
     // MARK: private
@@ -177,7 +232,9 @@ public final class SyncEngine {
         }
         for id in done["docs"]?.array?.compactMap(\.string) ?? [] {
             let sentAt = sent.removeValue(forKey: "docs:" + id)
-            let now = library.doc(id)?.updatedAt
+            // nil: the page has not changed since the app started, so what was sent is what is here
+            // (asked without reading the page from disk)
+            let now = library.docStamp(id)
             if sentAt == nil || now == nil || now == sentAt { library.clearPending(.docs, id) }
         }
         for id in done["files"]?.array?.compactMap(\.string) ?? [] {

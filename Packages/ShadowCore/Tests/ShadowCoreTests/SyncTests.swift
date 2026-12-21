@@ -362,4 +362,74 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(kinds, ["hello", "hello"])
         XCTAssertEqual(codes, ["1", "2"])
     }
+
+    func testAPageChangedWhileOnItsWayIsSentAgain() throws {
+        let server = FakeServer()
+        let (a, eng, la) = try device(newDir(), server)
+        la.connect(); pump([la])
+        let page = try a.add(.page, under: nil, title: "P")
+        eng.push()                                  // the page is on its way…
+        Thread.sleep(forTimeInterval: 0.01)
+        var d = try XCTUnwrap(a.doc(page.id))
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3, points: [1, 2, 0.5, 3, 4, 0.5])]
+        try a.saveLocal(d)                          // …and changes again before the server answers
+        pump([la])
+        XCTAssertFalse(a.hasPending)
+        let onServer = try XCTUnwrap(server.recs["docs"]![page.id]?.rec)
+        XCTAssertEqual(Doc.from(onServer)?.strokes.count, 1, "the newer copy was sent after the first one was confirmed")
+    }
+
+    func testPushesMadeInTheBackgroundCarryPagesAndFiles() throws {
+        let server = FakeServer()
+        let (a, eng, la) = try device(newDir(), server)
+        eng.encodeQueue = DispatchQueue(label: "test-encode-push")
+        // messages are made in the background and handed over on the main thread
+        func settle(_ done: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while Date() < end {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                pump([la])
+                if done() { return }
+            }
+        }
+        la.connect()
+        settle { eng.status == .ok }
+        XCTAssertEqual(eng.status, .ok)
+        let page = try a.add(.page, under: nil, title: "P")
+        var d = try XCTUnwrap(a.doc(page.id))
+        d.strokes = [Stroke(tool: .pen, color: "auto", width: 3, points: [1, 2, 0.5, 3, 4, 0.5])]
+        try a.saveLocal(d)
+        try a.addFile(FileMeta(id: "fpdf1", name: "x.pdf", type: "application/pdf", size: 4), bytes: Data("%PDF".utf8))
+        eng.push()
+        settle { !a.hasPending && !eng.busy }
+        XCTAssertFalse(a.hasPending, "everything was sent and confirmed")
+        XCTAssertEqual(Doc.from(try XCTUnwrap(server.recs["docs"]![page.id]?.rec))?.strokes.count, 1)
+        XCTAssertNotNil(server.files["fpdf1"])
+    }
+
+    func testChildrenListsFollowEveryChange() throws {
+        let lib = Library(store: try FileStore(root: newDir()))
+        let bag = try lib.add(.bag, under: nil, title: "Bag")
+        let a = try lib.add(.book, under: bag.id, title: "A")
+        XCTAssertEqual(lib.children(of: bag.id).map(\.title), ["A"])
+        let b = try lib.add(.book, under: bag.id, title: "B")
+        XCTAssertEqual(lib.children(of: bag.id).map(\.title), ["A", "B"])
+        var it = try XCTUnwrap(lib.items[a.id]); it.deleted = true; try lib.update(it)
+        XCTAssertEqual(lib.children(of: bag.id).map(\.title), ["B"])
+        try lib.move(b.id, under: nil)
+        XCTAssertEqual(lib.children(of: bag.id).map(\.title), [])
+        XCTAssertEqual(lib.children(of: nil).map(\.title), ["Bag", "B"])
+    }
+
+    func testPageStampsTellWhatChanged() throws {
+        let lib = Library(store: try FileStore(root: newDir()))
+        let page = try lib.add(.page, under: nil, title: "P")
+        var d = try XCTUnwrap(lib.doc(page.id))
+        XCTAssertEqual(lib.docStamp(page.id), d.updatedAt, "a page saved here is known without reading it")
+        XCTAssertNil(Library(store: lib.store).docStamp(page.id), "after a restart nothing has changed yet")
+        d.raw["updatedAt"] = .number(d.updatedAt + 1000); d.raw["dev"] = "web-1"
+        XCTAssertTrue(try lib.merge(d))
+        XCTAssertEqual(lib.docStamp(page.id), d.updatedAt, "a page from the server too")
+    }
 }
+

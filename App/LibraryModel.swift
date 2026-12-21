@@ -10,9 +10,13 @@ import ShadowCore
 final class LibraryModel {
     private(set) var library: Library?
     var problem: String?
-    /// Bumped after every change so the lists redraw.
+    /// Bumped after every change to the tree (or a page that came from the server) so the lists redraw.
+    /// Not bumped when the open page saves its ink: nothing in the lists changes then, and redrawing the whole
+    /// screen at every pause in writing was the biggest cost of writing on a busy page.
     private(set) var revision = 0
     private(set) var syncStatus: SyncEngine.Status = .off
+    /// changes waiting to be sent (the sync button and Settings show it)
+    private(set) var pendingTotal = 0
 
     var serverAddress: String
     var pairingCode: String
@@ -40,12 +44,18 @@ final class LibraryModel {
             if uiTest { Self.seed(lib); HangWatch.start(); HangWatch.watchEditing() }
             library = lib
             let engine = SyncEngine(library: lib)
-            engine.onLibraryChange = { [weak self] in self?.revision += 1 }
+            engine.onLibraryChange = { [weak self] in
+                self?.revision += 1
+                self?.refreshPending()
+            }
+            // the sync button follows the status on its own; the lists are not redrawn for it
             engine.onStatus = { [weak self] s in
                 self?.syncStatus = s
-                self?.revision += 1
+                self?.refreshPending()
             }
+            engine.onAcknowledged = { [weak self] in self?.refreshPending() }
             client = SyncClient(engine: engine)
+            refreshPending()
             if syncOn { client?.start(address: serverAddress, code: pairingCode) }
         } catch {
             problem = "Could not open your notes folder: \(error.localizedDescription)"
@@ -219,10 +229,16 @@ final class LibraryModel {
 
     func wake() { client?.wake() }
 
-    /// The open page saved its ink: refresh, and send it to the server a moment after you stop writing
-    /// (not after every pause: a busy page is a lot to send, and the radio costs battery).
+    /// Something was saved that the lists show (a new PDF page, your templates): redraw them, and send it.
     func didSaveLocally() {
         revision += 1
+        pageSaved()
+    }
+
+    /// The open page saved its ink: send it to the server a moment after you stop writing (not after every
+    /// pause: a busy page is a lot to send, and the radio costs battery). The lists are not redrawn.
+    func pageSaved() {
+        refreshPending()
         pushWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.pushNow() }
         pushWork = w
@@ -238,13 +254,16 @@ final class LibraryModel {
     func sendEverythingAgain() {
         library?.queueEverything()
         revision += 1
+        refreshPending()
         client?.engine.push()
     }
 
-    var pendingCount: Int {
-        _ = revision
-        guard let l = library else { return 0 }
-        return l.pendingItems.count + l.pendingDocs.count + l.pendingFiles.count
+    var pendingCount: Int { pendingTotal }
+
+    private func refreshPending() {
+        guard let l = library else { return }
+        let n = l.pendingItems.count + l.pendingDocs.count + l.pendingFiles.count
+        if n != pendingTotal { pendingTotal = n }
     }
 
     var counts: (pages: Int, files: Int) {
@@ -307,13 +326,6 @@ final class LibraryModel {
         }
     }
 
-    func pageSummary(_ id: String) -> String {
-        _ = revision
-        guard let doc = library?.store.loadDoc(id: id) else { return "Empty page" }
-        let s = doc.strokes.count, t = doc.blocks.count, i = doc.images.count, p = doc.pdfs.count
-        return "\(s) ink strokes · \(t) text boxes · \(i) pictures · \(p) PDFs"
-    }
-
     var folderDescription: String { "Files › On My iPad › Shadow Note" }
 
     // MARK: changes
@@ -359,6 +371,7 @@ final class LibraryModel {
         do {
             try body(library)
             revision += 1
+            refreshPending()
             client?.engine.push()
         } catch {
             problem = "Could not save: \(error.localizedDescription)"

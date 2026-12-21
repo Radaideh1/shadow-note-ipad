@@ -434,10 +434,13 @@ final class SmokeTests: XCTestCase {
 
         let meter = app.buttons["stallMeter"].firstMatch
         XCTAssertTrue(meter.waitForExistence(timeout: 5), "the stall meter is there in test mode")
+        // the longest time each of the app's own heavy steps took (starts again with the stall meter)
+        let perf = app.buttons["perfMeter"].firstMatch
         func stall(_ why: String) -> Int {
             sleep(1) // the meter updates 5 times a second
             let ms = Int((meter.value as? String ?? "").components(separatedBy: "stall ").last ?? "") ?? -1
             print("BUSY STALL \(why): \(ms) ms")
+            print("BUSY PERF \(why): \(perf.value as? String ?? "?")")
             return ms
         }
         _ = stall("opening")
@@ -579,6 +582,8 @@ final class SmokeTests: XCTestCase {
         print("PDF TIMING: export of 40 pages took \(Int(Date().timeIntervalSince(exportStart) * 1000)) ms")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "All 40 pages of this PDF, with your notes.")).firstMatch.exists)
         app.buttons["Done"].tap()
+        let perf = app.buttons["perfMeter"].firstMatch
+        if perf.waitForExistence(timeout: 5) { print("PDF TIMING perf: \(perf.value as? String ?? "?")") }
 
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "PDF page"

@@ -20,9 +20,9 @@ struct PageScreen: View {
                        setup: ToolSetup(tool: editor.tool, pen: editor.currentPen, pointEraser: editor.pointEraser,
                                         scribble: editor.scribble, shape: editor.shape),
                        fingerDraws: editor.fingerDraws, ruler: editor.ruler && (!split || editor.activeSide == side), reading: editor.reading,
-                       revision: model.revision, editor: editor, onSaved: { model.didSaveLocally() },
+                       revision: model.revision, editor: editor, onSaved: { model.pageSaved() },
                        title: page.title, created: page.createdAt, onTitle: { model.rename(page.id, to: $0) },
-                       side: side, state: state)
+                       side: side, state: state, onLibraryChanged: { model.didSaveLocally() })
                 .ignoresSafeArea(edges: .bottom)
                 .overlay(alignment: .topLeading) {
                     if let t = state.titleEdit { TitleBox(edit: t) }
