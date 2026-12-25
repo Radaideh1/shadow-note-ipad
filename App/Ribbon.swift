@@ -143,12 +143,7 @@ struct Ribbon: View {
             templatesButton
             Sep()
             RibbonButton("Date & time", symbol: "clock", showsLabel: true) { editor.insertDate() }
-            RibbonButton("Paste link", symbol: "link", showsLabel: true) {
-                editor.pasteLink { id in
-                    let title = model.item(id)?.title ?? ""
-                    return title.isEmpty ? "Untitled page" : title
-                }
-            }
+            RibbonButton("Paste link", symbol: "link", showsLabel: true) { editor.pasteLink() }
             RibbonButton("Copy page link", symbol: "link.badge.plus", showsLabel: true) { editor.copyPageLink() }
         }
         .disabled(!pageOpen)
@@ -168,28 +163,20 @@ struct Ribbon: View {
     }
 
     @ViewBuilder private var draw: some View {
-        tool(.type, "Type") { Image(systemName: "hand.point.up.left") }
+        tool(.type, "Type") { Image(systemName: "character.cursor.ibeam").font(.system(size: 19, weight: .medium)) }
         tool(.lasso, "Lasso") { Image(systemName: "lasso") }
         tool(.eraser, "Eraser") { Image(systemName: "eraser") }
             .popover(isPresented: $eraserOptions) { EraserOptions().environment(editor) }
         Sep()
-        ForEach(editor.pens) { pen in
+        PenStrip { pen in
             tool(.ink(pen.id), editor.name(of: pen)) {
                 PenPicture(highlighter: pen.highlighter, color: swatch(pen.color), raised: editor.tool == .ink(pen.id))
             }
             .popover(isPresented: Binding(get: { editingPen == pen.id }, set: { if !$0 { editingPen = nil } })) {
                 PenEditor(penId: pen.id).environment(editor)
             }
-            // hold a pen and drag it onto another to change the order
-            .draggable(pen.id) {
-                PenPicture(highlighter: pen.highlighter, color: swatch(pen.color), raised: true)
-                    .frame(width: 44, height: 44)
-            }
-            .dropDestination(for: String.self) { ids, _ in
-                guard let id = ids.first, id != pen.id, editor.pen(id) != nil else { return false }
-                withAnimation(.snappy) { editor.movePen(id, before: pen.id) }
-                return true
-            }
+        } picture: { pen in
+            PenPicture(highlighter: pen.highlighter, color: swatch(pen.color), raised: true)
         }
         Menu {
             Button { editingPen = editor.addPen(highlighter: false) } label: { Label("Add pen", systemImage: "pencil.tip") }
@@ -267,6 +254,8 @@ struct Ribbon: View {
     private func tool<Icon: View>(_ t: PenTool, _ label: String, @ViewBuilder icon: () -> Icon) -> some View {
         let on = editor.tool == t
         return Button {
+            // lifting the finger after moving a pen is not a tap
+            if case .ink = t, Date().timeIntervalSince(editor.penMoveEnds) < 0.35 { return }
             // tapping the tool you already hold opens its options
             if on {
                 switch t {

@@ -506,7 +506,8 @@ final class SmokeTests: XCTestCase {
         waitForExpectations(timeout: 5)
     }
 
-    /// Every size of a pen writes at its own thickness (printed as "TEST METER sizes"; the picture shows them).
+    /// Every size of a pen writes at its own thickness (printed as "TEST METER sizes"; the picture shows them);
+    /// the wheel picks thickness and pen; a pen slides along the toolbar.
     func testPenSizes() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = Self.launch()
@@ -521,18 +522,132 @@ final class SmokeTests: XCTestCase {
         Self.resetMeters(app)
         let pen = app.buttons["Pen 3"]
         pen.tap()
-        for i in 0..<5 {
+        let shape = app.buttons["Shape"]
+        for i in 0..<6 {
             pen.tap()
             let size = app.buttons["Size \(i + 1)"]
             XCTAssertTrue(size.waitForExistence(timeout: 5))
             size.tap()
             Self.closePopover(app)
+            // written by hand on the left, the same size as a shape on the right
             let y = 0.4 + Double(i) * 0.07
-            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y))
-                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: y + 0.03)))
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: y))
+                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: y + 0.03)))
+            shape.tap()
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: y))
+                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: y + 0.03)))
+            pen.tap()
         }
         Self.meters(app, "sizes")
         Self.shot(app, "pen-sizes")
+
+        // the wheel: a thickness in the middle, then a pen around it, which gets it
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 2.0)
+        let three = app.buttons["wheel.Size 3"]
+        XCTAssertTrue(three.waitForExistence(timeout: 5), "the wheel has the thicknesses")
+        three.tap()
+        XCTAssertTrue(three.isSelected)
+        Self.shot(app, "wheel")
+        app.buttons["wheel.Pen 3"].tap()
+        XCTAssertFalse(three.exists, "the wheel closes after the pen")
+        pen.tap()
+        let third = app.buttons["Size 3"]
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        XCTAssertTrue(third.isSelected, "the pen has the thickness from the wheel")
+        Self.closePopover(app)
+
+        // slide a pen along the toolbar, and back
+        XCTAssertEqual(pen.value as? String, "#4f8ff7")
+        app.buttons["Pen 1"].press(forDuration: 0.7, thenDragTo: pen)
+        expectation(for: NSPredicate(format: "value == 'auto'"), evaluatedWith: pen)
+        waitForExpectations(timeout: 5)
+        Self.shot(app, "pens-moved")
+        pen.press(forDuration: 0.7, thenDragTo: app.buttons["Pen 1"])
+        expectation(for: NSPredicate(format: "value == '#4f8ff7'"), evaluatedWith: pen)
+        waitForExpectations(timeout: 5)
+    }
+
+    /// Choose ink with the lasso and change it; no menu while writing; Type gives a cursor and Paste.
+    func testLassoTypeAndPaste() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
+        let page = app.staticTexts["Test page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        page.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        func value(_ v: String) {
+            expectation(for: NSPredicate(format: "value == %@", v), evaluatedWith: canvas)
+            waitForExpectations(timeout: 10)
+        }
+        func at(_ x: Double, _ y: Double) -> XCUICoordinate { canvas.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+        func paste() -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste' AND (elementType == %d OR elementType == %d)",
+                                                                XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
+        }
+        let start = 2
+        value("\(start) strokes")
+        app.buttons["Draw"].tap()
+
+        // with a pen in hand a finger's tap or press brings no menu
+        app.buttons["Pen 1"].tap()
+        at(0.5, 0.6).tap()
+        at(0.5, 0.7).press(forDuration: 1.0)
+        sleep(1)
+        XCTAssertFalse(paste().exists, "no Paste while writing")
+        XCTAssertFalse(app.menuItems["Select All"].exists || app.buttons["Select All"].exists)
+
+        app.buttons["Finger draws"].tap()
+        at(0.3, 0.55).press(forDuration: 0.05, thenDragTo: at(0.6, 0.55))
+        value("\(start + 1) strokes")
+
+        // choose it, duplicate, move, recolour, turn
+        let lasso = app.buttons["Lasso"]
+        lasso.tap()
+        at(0.45, 0.55).tap()
+        let duplicate = app.buttons["Duplicate"]
+        XCTAssertTrue(duplicate.waitForExistence(timeout: 5), "a tap with the lasso chooses the stroke")
+        Self.shot(app, "lasso-chosen")
+        duplicate.tap()
+        value("\(start + 2) strokes")
+        Self.resetMeters(app)
+        at(0.46, 0.58).press(forDuration: 0.1, thenDragTo: at(0.5, 0.72))
+        value("\(start + 2) strokes")
+        XCTAssertTrue(duplicate.exists, "it stays chosen after moving")
+        app.buttons["Pen 2"].tap()
+        XCTAssertTrue(lasso.isSelected, "the pen recolours the chosen ink instead of starting to write")
+        app.buttons["Rotate right"].tap()
+        sleep(1)
+        Self.meters(app, "lasso")
+        Self.shot(app, "lasso-changed")
+
+        // copy, delete, paste on an empty place
+        app.buttons["Copy"].tap()
+        app.buttons["Delete"].tap()
+        value("\(start + 1) strokes")
+        XCTAssertFalse(duplicate.exists)
+        at(0.8, 0.8).tap()
+        XCTAssertTrue(paste().waitForExistence(timeout: 5), "a tap on an empty place offers Paste")
+        Self.shot(app, "lasso-paste")
+        paste().tap()
+        value("\(start + 2) strokes")
+        app.buttons["Cut"].tap()
+        value("\(start + 1) strokes")
+
+        // Type: a tap gives a cursor; press and hold gives Paste
+        app.buttons["Type"].tap()
+        at(0.3, 0.8).tap()
+        let box = app.textViews["textBox"]
+        XCTAssertTrue(box.waitForExistence(timeout: 5), "a tap on an empty place starts typing there")
+        box.typeText("Hello")
+        Self.shot(app, "type-cursor")
+        at(0.75, 0.35).tap()
+        XCTAssertFalse(box.exists, "a tap outside finishes the text")
+        at(0.75, 0.35).press(forDuration: 1.6)
+        XCTAssertTrue(paste().waitForExistence(timeout: 5), "holding the page offers Paste")
+        Self.shot(app, "type-paste")
+        paste().tap()
+        value("\(start + 2) strokes")
     }
 
     /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.

@@ -67,4 +67,37 @@ final class InkShapesTests: XCTestCase {
         XCTAssertEqual(v![0].x, 100, accuracy: 0.001)
         XCTAssertEqual(v![1].y, 200, accuracy: 0.001)
     }
+
+    func testLassoTakesWhatIsMostlyInside() {
+        let loop = [InkShapes.P(0, 0), InkShapes.P(100, 0), InkShapes.P(100, 100), InkShapes.P(0, 100)]
+        let strokes = [
+            [InkShapes.P(10, 10), InkShapes.P(50, 60)],
+            [InkShapes.P(60, 50), InkShapes.P(400, 50)], // mostly outside
+            [InkShapes.P(200, 200)],
+            [InkShapes.P(50, 50)],
+            [InkShapes.P(-10, 80), InkShapes.P(90, 80)], // a little outside
+        ]
+        XCTAssertEqual(InkShapes.lassoed(by: loop, strokes: strokes), [0, 3, 4])
+        XCTAssertEqual(InkShapes.lassoed(by: [InkShapes.P(0, 0), InkShapes.P(9, 9)], strokes: strokes), [])
+        XCTAssertEqual(InkShapes.nearest(200, 56, strokes: strokes, reach: 10), 1)
+        XCTAssertNil(InkShapes.nearest(300, 300, strokes: strokes, reach: 10))
+    }
+
+    func testSelectionFrameFollowsTheInk() {
+        let a = SelectionFrame(minX: 0, minY: 0, maxX: 100, maxY: 50)
+        func check(_ b: SelectionFrame, _ p: CGPoint, _ x: Double, _ y: Double, line: UInt = #line) {
+            let q = p.applying(b.transform(from: a))
+            XCTAssertEqual(Double(q.x), x, accuracy: 0.001, line: line); XCTAssertEqual(Double(q.y), y, accuracy: 0.001, line: line)
+        }
+        check(a.moved(dx: 3.25, dy: -1), CGPoint(x: 1, y: 1), 4.25, 0)
+        // the bottom-right corner pulled out: the top-left one stays
+        let big = a.resized(corner: 2, from: (100, 50), to: (200, 100))
+        check(big, .zero, 0, 0)
+        check(big, CGPoint(x: 100, y: 50), 200, 100)
+        // a quarter turn to the right about the middle: the top goes to the right
+        check(a.turned(by: 90), CGPoint(x: 50, y: 0), 75, 25)
+        let c = a.turned(by: 90).corners()[0]
+        check(a.turned(by: 90), .zero, c.0, c.1)
+        XCTAssertGreaterThan(a.resized(corner: 2, from: (100, 50), to: (0, 0)).scale, 0.05)
+    }
 }

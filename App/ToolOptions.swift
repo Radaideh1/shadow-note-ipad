@@ -144,15 +144,17 @@ struct PenEditor: View {
                     Text("Thickness").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.mute)
                     let sizes = PenSizes.of(highlighter: pen.highlighter)
                     let picked = PenSizes.nearest(pen.width, in: sizes)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 6) {
                         ForEach(sizes.indices, id: \.self) { i in
                             let w = sizes[i]
                             Button { var p = pen; p.width = w; editor.update(p) } label: {
-                                Circle()
-                                    .fill((pen.color == "auto" ? Color(white: 0.92) : (Color(hex: pen.color) ?? .white)).opacity(pen.highlighter ? 0.6 : 1))
-                                    .frame(width: 6 + CGFloat(i) * 5, height: 6 + CGFloat(i) * 5)
-                                    .frame(width: 52, height: 52)
+                                Squiggle()
+                                    .stroke((pen.color == "auto" ? Color(white: 0.92) : (Color(hex: pen.color) ?? .white)).opacity(pen.highlighter ? 0.6 : 1),
+                                            style: StrokeStyle(lineWidth: pen.highlighter ? w * 0.6 : w, lineCap: .round, lineJoin: .round))
+                                    .padding(.horizontal, 11)
+                                    .frame(width: 46, height: 46)
                                     .background(RoundedRectangle(cornerRadius: 12).fill(Color(rgb: 0x1b1b1f)))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
                                     .overlay(RoundedRectangle(cornerRadius: 12)
                                         .stroke(picked == w ? Theme.ink.opacity(0.85) : Theme.line, lineWidth: picked == w ? 2 : 1))
                                     .contentShape(Rectangle())
@@ -165,7 +167,7 @@ struct PenEditor: View {
                 }
 
                 HStack {
-                    Text("Hold a pen in the toolbar and drag it to move it. The first 6 are in the wheel.")
+                    Text("Hold a pen in the toolbar and slide it to move it. The first 6 are in the wheel.")
                         .font(.caption).foregroundStyle(Theme.mute)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -375,12 +377,51 @@ struct PageColourPopover: View {
     }
 }
 
-/// Five clear steps instead of a slider: 3.3 and 4.5 looked the same.
+/// Six clear steps, from a hairline to very thick: how wide the line looks on the page (at 100 %).
 enum PenSizes {
-    static let pen: [Double] = [1.5, 3, 5, 8, 12]
-    static let highlighter: [Double] = [8, 14, 20, 28, 38]
+    static let pen: [Double] = [0.7, 1.2, 2, 3.5, 6, 10]
+    static let highlighter: [Double] = [6, 10, 14, 20, 28, 38]
     static func of(highlighter h: Bool) -> [Double] { h ? highlighter : pen }
     static func nearest(_ w: Double, in sizes: [Double]) -> Double {
         sizes.min { abs($0 - w) < abs($1 - w) } ?? w
     }
+
+    /// A wavy line of this thickness, for menus and the wheel.
+    static func picture(_ i: Int, size: CGSize = CGSize(width: 30, height: 22), highlighter: Bool = false, color: UIColor? = nil) -> UIImage {
+        let image = UIGraphicsImageRenderer(size: size).image { ctx in
+            let w = CGFloat(highlighter ? [2, 3.5, 5, 7, 9, 12][i] : pen[i])
+            let c = ctx.cgContext
+            c.addPath(Squiggle.path(in: CGRect(origin: .zero, size: size).insetBy(dx: 5, dy: 0)))
+            c.setLineCap(.round)
+            c.setLineJoin(.round)
+            c.setLineWidth(w)
+            c.setStrokeColor((color ?? .black).cgColor)
+            c.strokePath()
+        }
+        return image.withRenderingMode(color == nil ? .alwaysTemplate : .alwaysOriginal)
+    }
+}
+
+/// One wave, like a short piece of handwriting.
+struct Squiggle: Shape {
+    func path(in r: CGRect) -> Path { Path(Self.path(in: r)) }
+
+    static func path(in r: CGRect) -> CGPath {
+        let p = CGMutablePath()
+        let h = min(r.height * 0.22, r.width * 0.3)
+        p.move(to: CGPoint(x: r.minX, y: r.midY + h * 0.5))
+        p.addCurve(to: CGPoint(x: r.midX, y: r.midY), control1: CGPoint(x: r.minX + r.width * 0.15, y: r.midY - h * 1.6),
+                   control2: CGPoint(x: r.minX + r.width * 0.35, y: r.midY - h * 1.2))
+        p.addCurve(to: CGPoint(x: r.maxX, y: r.midY - h * 0.5), control1: CGPoint(x: r.minX + r.width * 0.65, y: r.midY + h * 1.2),
+                   control2: CGPoint(x: r.minX + r.width * 0.85, y: r.midY + h * 1.6))
+        return p
+    }
+}
+
+/// Colours with a name you can say.
+enum ColourName {
+    static let usual = ["auto", "#e5534b", "#f08c3a", "#e8c547", "#3fbf7f", "#2fb5b5", "#4f8ff7", "#986ee2", "#e46fb4", "#8e8e94"]
+    private static let names = ["auto": "Page ink", "#e5534b": "Red", "#f08c3a": "Orange", "#e8c547": "Yellow", "#3fbf7f": "Green", "#2fb5b5": "Teal",
+                                "#4f8ff7": "Blue", "#986ee2": "Purple", "#e46fb4": "Pink", "#8e8e94": "Grey", "#ffe14d": "Bright yellow", "#7dff9a": "Bright green"]
+    static func of(_ c: String) -> String { names[c.lowercased()] ?? c }
 }

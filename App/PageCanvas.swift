@@ -95,23 +95,28 @@ struct PageCanvas: UIViewRepresentable {
 
 // MARK: - the canvas
 
+/// PencilKit's canvas without its own editing menu: the app's lasso and Type do cut, copy and paste.
+final class QuietCanvasView: PKCanvasView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+}
+
 /// PencilKit canvas over the page. On top of PencilKit it adds shapes, hold-to-straighten, scribble-to-erase,
 /// the tool wheel (hold the pen still), a short ruler that lines snap to, and erase-all.
 /// Ink is saved a moment after you stop writing, when you leave the page and when the app goes to the background.
-final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
-    let canvas = PKCanvasView()
-    private let paper = PaperView()
-    private let ruler = RulerView()
+final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDelegate, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
+    let canvas: PKCanvasView = QuietCanvasView()
+    let paper = PaperView()
+    let ruler = RulerView()
 
     private(set) var pageId: String?
     private var library: Library?
-    private var doc: Doc?
+    var doc: Doc?
     private var geometry: PageGeometry?
     /// turns the drawing into saved strokes in the background, one save after another
     private let inkSaver = InkSaver()
-    private var auto: UIColor = PageTheme.inkOnDark
+    var auto: UIColor = PageTheme.inkOnDark
     private var setup: ToolSetup?
-    private var reading = false
+    var reading = false
     private var fingerDraws = false
     private var loading = false
     private var dirty = false
@@ -119,9 +124,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var lastRevision = -1
     private var saveWork: DispatchWorkItem?
     /// the drawing as it was after the last change we saw (to find the stroke just made)
-    private var lastDrawing = PKDrawing() { didSet { lastStrokeCount = nil } }
+    var lastDrawing = PKDrawing() { didSet { lastStrokeCount = nil } }
     /// `lastDrawing.strokes.count`, when known (set right after `lastDrawing` in the change handler)
-    private var lastStrokeCount: Int?
+    var lastStrokeCount: Int?
     /// a small dot made while the tool wheel opened is taken away until this time
     private var wheelGuardUntil = Date.distantPast
     private var wheel: ToolWheel?
@@ -133,6 +138,45 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         g.delegate = self
         return g
     }()
+
+    // the lasso (see InkSelection.swift)
+    var inkSelection: InkSelection?
+    /// where the selected ink is while it is being dragged
+    var liveFrame: SelectionFrame?
+    var inkLift: InkLiftView?
+    /// the selected ink is off the page and its picture follows the finger (`lastDrawing` is the whole page)
+    var inkLifted = false
+    var liftToken = 0
+    var lassoPoints: [CGPoint] = []
+    var lassoLine: CAShapeLayer?
+    lazy var inkBox: PictureSelectionView = {
+        let v = PictureSelectionView()
+        v.kind = .ink
+        v.accessibilityIdentifier = "inkSelection"
+        v.frame = self.bounds
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.isHidden = true
+        v.colours = { [weak self] in
+            var seen = Set<String>()
+            return ((self?.editor?.pens.map(\.color) ?? []) + ColourName.usual).filter { seen.insert($0.lowercased()).inserted }
+        }
+        v.onAction = { [weak self] a in self?.inkAction(a) }
+        v.onDrag = { [weak self] kind, a, b, state in self?.inkDragged(kind, from: a, to: b, state: state) }
+        v.onPinch = { [weak self] k, turn, move, state in self?.inkPinched(k, turn: turn, move: move, state: state) }
+        self.addSubview(v)
+        return v
+    }()
+    private lazy var lassoPan: UIPanGestureRecognizer = {
+        let g = UIPanGestureRecognizer(target: self, action: #selector(lassoPanned(_:)))
+        g.maximumNumberOfTouches = 1
+        g.delegate = self
+        return g
+    }()
+    /// the page's own Paste menu
+    lazy var pageMenu = UIEditMenuInteraction(delegate: self)
+    var menuSpot = CGPoint.zero
+    /// this touch was a press-and-hold (the wheel or the menu came): lifting it is not a tap
+    private var pressHandled = false
 
     private lazy var shapePan: UIPanGestureRecognizer = {
         let g = UIPanGestureRecognizer(target: self, action: #selector(shapePanned(_:)))
@@ -230,8 +274,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private lazy var touchWatch: InkPreviewRecognizer = {
         let g = InkPreviewRecognizer()
         g.delegate = self
-        g.onPoints = { [weak self] pts, _ in
-            guard let self, pts.count == 1 else { return }
+        g.onPoints = { [weak self] pts, ended in
+            guard let self, pts.count == 1, !ended else { return }
+            self.pressHandled = false
+            self.quietPencilKit()
             self.editor?.activate(self)
         }
         return g
@@ -279,6 +325,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.addGestureRecognizer(pictureTap)
         canvas.addGestureRecognizer(shapePan)
         shapePan.isEnabled = false
+        canvas.addGestureRecognizer(lassoPan)
+        lassoPan.isEnabled = false
+        addInteraction(pageMenu)
         updateTouchTypes()
 
         selectionBox.frame = bounds
@@ -319,13 +368,13 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    @objc private func appWillResign() { endTextEdit(); saveNow(wait: true) }
+    @objc private func appWillResign() { dropLift(); endTextEdit(); saveNow(wait: true) }
 
     /// Undo goes back up to 200 steps on the open page (and starts again on each page), so it can't grow forever.
     override func didMoveToWindow() {
         super.didMoveToWindow()
         canvas.undoManager?.levelsOfUndo = 200
-        letTitleTapGoFirst()
+        quietPencilKit()
     }
 
     // MARK: loading
@@ -338,6 +387,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func load(pageId: String, isPDF: Bool, library: Library) {
         guard pageId != self.pageId else { return }
         endTextEdit()
+        deselectInk()
         // the page you leave is saved now, completely
         saveNow(wait: true)
         self.pageId = pageId
@@ -364,7 +414,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             DispatchQueue.main.async {
                 guard let self, self.loadToken == token, self.pageId == id else { return }
                 // a newer copy arrived, but you wrote here meanwhile: yours stays (and is sent)
-                if keepView && (self.dirty || self.inkSaver.busy || self.textBox != nil) { return }
+                if keepView && (self.dirty || self.inkSaver.busy || self.textBox != nil || self.inkSelection != nil) { return }
                 Perf.measure("open: show") { self.show(d, isPDF: isPDF, keepView: keepView, prepared: prepared) }
             }
         }
@@ -373,7 +423,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// Something arrived from the server: show it, unless you are in the middle of writing here.
     /// Asking costs nothing: the library knows when each page last changed without reading it.
     func reloadIfChanged(revision: Int) {
-        guard revision != lastRevision, textBox == nil, doc != nil else { return }
+        guard revision != lastRevision, textBox == nil, inkSelection == nil, doc != nil else { return }
         lastRevision = revision
         guard let id = pageId, let library, let cur = doc else { return }
         if let stamp = library.docStamp(id), stamp != cur.updatedAt, !dirty, !inkSaver.busy {
@@ -405,7 +455,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
         updateAccessibility()
         if keepView { fitContent(reset: false) } else { needsViewReset = true; setNeedsLayout() }
-        DispatchQueue.main.async { [weak self] in self?.letTitleTapGoFirst() }
+        DispatchQueue.main.async { [weak self] in self?.quietPencilKit() }
         // it changed again while it was being read: read the newest copy
         if let stamp = library.docStamp(d.id), stamp != d.updatedAt, !keepView {
             DispatchQueue.main.async { [weak self] in
@@ -418,6 +468,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// Put a drawing on the canvas without counting it as your writing; re-applies the pen (its "auto" colour may change).
     /// `count` and `highlights`: already worked out in the background (opening a page), so they are not done here.
     private func setDrawingQuietly(_ loaded: InkConvert.Loaded, count: Int? = nil, highlights: (Int, [HighlightPath])? = nil) {
+        deselectInk()
         loading = true
         inkSaver.reset(loaded.originals)
         canvas.drawing = loaded.drawing
@@ -445,7 +496,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         }
         if !ruler.isHidden { ruler.keepInside(bounds) }
         if let wheel { wheel.frame = bounds }
-        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }
+        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }; if inkSelection != nil { layoutInkBox() }
         if textBox != nil { layoutTextBox() }
     }
 
@@ -490,7 +541,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var lastStatusPage = 0
 
     /// The part of the board on screen, in page units.
-    private var visibleRect: CGRect {
+    var visibleRect: CGRect {
         let z = max(canvas.zoomScale, 0.01)
         return CGRect(x: canvas.contentOffset.x / z, y: canvas.contentOffset.y / z, width: canvas.bounds.width / z, height: canvas.bounds.height / z)
     }
@@ -656,27 +707,28 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             // pictures, templates, text and links are chosen with Type; with a pen, highlighter or eraser in hand
             // they stay put (a finger tap on a link pin still opens it)
             guard !reading, pickView == nil else { return false }
-            if textBox != nil || setup?.tool == .type { return true }
+            if textBox != nil || setup?.tool == .type || setup?.tool == .lasso { return true }
             return !pictureTouchIsPencil && !fingerDraws && paper.pinAt(pagePoint(g.location(in: self))) != nil
         }
         return super.gestureRecognizerShouldBegin(g)
     }
 
-    /// PencilKit's tap recognizers (on the canvas and its inner views) wait for the title tap to fail.
-    private func letTitleTapGoFirst() {
+    /// PencilKit brings its own menu (Paste, Select All, Insert Space) when it takes a touch for a tap or a press.
+    /// While writing it only gets in the way, and the app has its own lasso and Paste: so PencilKit's taps, presses
+    /// and menus are switched off. It is asked again at every touch, because PencilKit switches them back on.
+    private func quietPencilKit() {
+        let ours: [UIGestureRecognizer] = [titleTap, pictureTap]
         func walk(_ v: UIView) {
-            for r in v.gestureRecognizers ?? [] where r !== titleTap && r !== pictureTap && !tapsWaiting.contains(ObjectIdentifier(r))
-                && (r is UITapGestureRecognizer || String(describing: type(of: r)).contains("Tap")) {
-                r.require(toFail: titleTap)
-                // a tap on a picture chooses it, without PencilKit's "Select All / Insert Space" menu
-                r.require(toFail: pictureTap)
-                tapsWaiting.insert(ObjectIdentifier(r))
+            for r in v.gestureRecognizers ?? [] where r.isEnabled && r !== canvas.drawingGestureRecognizer && !ours.contains(where: { $0 === r }) {
+                if r is UITapGestureRecognizer || (r is UILongPressGestureRecognizer && !String(describing: type(of: r)).contains("Knob")) {
+                    r.isEnabled = false
+                }
             }
+            for i in v.interactions where i is UIEditMenuInteraction { v.removeInteraction(i) }
             for sub in v.subviews where !(sub is PaperView) { walk(sub) }
         }
         walk(canvas)
     }
-    private var tapsWaiting = Set<ObjectIdentifier>()
 
     @objc private func titleTapped(_ g: UITapGestureRecognizer) {
         guard !reading, !titleEditing else { return }
@@ -757,7 +809,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Draw the highlighter strokes in the highlight layer (one even layer, under the writing).
     /// `strokes`: the drawing's strokes when the caller already has them (reading them is O(n) each time).
-    private func refreshHighlights(force: Bool = false, strokes: [PKStroke]? = nil) {
+    func refreshHighlights(force: Bool = false, strokes: [PKStroke]? = nil) {
         let marks = HighlightScan.markers(strokes ?? canvas.drawing.strokes)
         let sig = HighlightScan.signature(marks)
         guard force || sig != highlightSignature else {
@@ -825,14 +877,17 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         case .eraser:
             canvas.tool = PKEraserTool(s.pointEraser ? .bitmap : .vector)
         case .lasso, .type:
-            canvas.tool = PKLassoTool()
+            // the app's own lasso and Type: PencilKit draws nothing and has nothing to select
+            canvas.tool = PKInkingTool(.pen, color: auto, width: 3)
         }
-        // only Type keeps a picture, text box or link chosen
-        if s.tool != .type { deselectPicture(); deselectBlock() }
+        // only Type and the lasso keep a picture, text box or link chosen
+        if s.tool != .type && s.tool != .lasso { deselectPicture(); deselectBlock() }
+        if s.tool != .lasso { deselectInk(); clearLasso() }
         updateGestures()
+        updateTouchTypes()
     }
 
-    private func color(_ name: String) -> UIColor {
+    func color(_ name: String) -> UIColor {
         name == "auto" ? auto : (InkConvert.color(hex: name) ?? auto)
     }
 
@@ -844,7 +899,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard on != fingerDraws else { return }
         fingerDraws = on
         updateTouchTypes()
-        if setup?.tool == .shape { canvas.panGestureRecognizer.minimumNumberOfTouches = on ? 2 : 1 }
+        if setup?.tool == .shape || setup?.tool == .lasso { canvas.panGestureRecognizer.minimumNumberOfTouches = on ? 2 : 1 }
     }
 
     func setReading(_ on: Bool) {
@@ -856,13 +911,16 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// PencilKit draws ink; in Shape mode our own drag draws instead; nothing draws in reading mode.
     private func updateGestures() {
         let shapeMode = setup?.tool == .shape
-        let draws = !reading && !shapeMode && setup?.tool != .type
+        let lassoMode = setup?.tool == .lasso
+        let draws = !reading && !shapeMode && !lassoMode && setup?.tool != .type
         if canvas.drawingGestureRecognizer.isEnabled != draws { canvas.drawingGestureRecognizer.isEnabled = draws }
         let shapes = !reading && shapeMode
         if shapePan.isEnabled != shapes { shapePan.isEnabled = shapes }
-        // while drawing shapes the pen never scrolls, and with finger drawing on, scrolling takes two fingers
+        let lassos = !reading && lassoMode
+        if lassoPan.isEnabled != lassos { lassoPan.isEnabled = lassos }
+        // while drawing shapes or a loop the pen never scrolls, and with finger drawing on, scrolling takes two fingers
         let pan = canvas.panGestureRecognizer
-        if shapes {
+        if shapes || lassos {
             if scrollBeforeShapes == nil { scrollBeforeShapes = (pan.allowedTouchTypes, pan.minimumNumberOfTouches) }
             pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             pan.minimumNumberOfTouches = fingerDraws ? 2 : 1
@@ -880,9 +938,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func updateTouchTypes() {
         var types = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         if fingerDraws { types.append(NSNumber(value: UITouch.TouchType.direct.rawValue)) }
-        wheelPress.allowedTouchTypes = types
         shapePan.allowedTouchTypes = types
+        lassoPan.allowedTouchTypes = types
         hlPreview.allowedTouchTypes = types
+        // with Type, holding a finger (or the pen) on the page brings Paste
+        let both = [NSNumber(value: UITouch.TouchType.pencil.rawValue), NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        wheelPress.allowedTouchTypes = setup?.tool == .type ? both : types
     }
 
     private func isRulerGesture(_ g: UIGestureRecognizer) -> Bool { g === rulerPan || g === rulerTurn }
@@ -928,8 +989,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         g.rotation = 0
     }
 
-    func undo() { if let tv = textBox { tv.undoManager?.undo(); textDidChange() } else { canvas.undoManager?.undo() } }
-    func redo() { if let tv = textBox { tv.undoManager?.redo(); textDidChange() } else { canvas.undoManager?.redo() } }
+    func undo() { if let tv = textBox { tv.undoManager?.undo(); textDidChange() } else { deselectInk(); canvas.undoManager?.undo() } }
+    func redo() { if let tv = textBox { tv.undoManager?.redo(); textDidChange() } else { deselectInk(); canvas.undoManager?.redo() } }
 
     /// Double-tap on the Apple Pencil: eraser and back.
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
@@ -940,7 +1001,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     // MARK: changes we make to the drawing
 
     /// Swap the drawing for another one, with undo and redo.
-    private func replaceDrawing(_ new: PKDrawing, undoTo old: PKDrawing, name: String) {
+    func replaceDrawing(_ new: PKDrawing, undoTo old: PKDrawing, name: String) {
+        deselectInk()
         if let um = canvas.undoManager {
             um.registerUndo(withTarget: self) { host in host.replaceDrawing(old, undoTo: new, name: name) }
             um.setActionName(name)
@@ -956,7 +1018,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         // a drawing the app put there itself (a page opened, a dot taken away): whoever did it sets the rest
-        if loading { return }
+        if loading || inkLifted { return }
         Perf.measure("ink: stroke handled") { drawingChanged() }
     }
 
@@ -1026,21 +1088,19 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     /// The stroke's points in page units, with their times.
-    private func points(of s: PKStroke) -> [InkShapes.P] {
+    func points(of s: PKStroke) -> [InkShapes.P] {
         s.path.map { p in
             let l = p.location.applying(s.transform)
             return InkShapes.P(Double(l.x), Double(l.y), p.timeOffset)
         }
     }
 
-    private func medianWidth(_ s: PKStroke) -> CGFloat {
-        let w = s.path.map(\.size.width).sorted()
-        return w.isEmpty ? 3 : w[w.count / 2]
-    }
+    func medianWidth(_ s: PKStroke) -> CGFloat { InkConvert.medianWidth(s) }
 
     private func makeStroke(_ line: [InkShapes.P], ink: PKInk, width: CGFloat) -> PKStroke {
+        let size = InkConvert.pointSize(width, marker: ink.inkType == .marker)
         let pts = line.enumerated().map { i, p in
-            PKStrokePoint(location: CGPoint(x: p.x, y: p.y), timeOffset: TimeInterval(i) * 0.01, size: CGSize(width: width, height: width),
+            PKStrokePoint(location: CGPoint(x: p.x, y: p.y), timeOffset: TimeInterval(i) * 0.01, size: CGSize(width: size, height: size),
                           opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
         }
         return PKStroke(ink: ink, path: PKStrokePath(controlPoints: pts, creationDate: Date()), transform: .identity, mask: nil)
@@ -1120,11 +1180,15 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         switch g.state {
         case .began:
             guard !reading, let editor else { return }
+            pressHandled = true
+            if setup?.tool == .type { pressedWithType(at: p); return }
             // stop the stroke (or shape) that just began under the pen
             wheelGuardUntil = Date().addingTimeInterval(1.2)
             canvas.drawingGestureRecognizer.isEnabled = false
             shapePan.isEnabled = false
+            lassoPan.isEnabled = false
             clearPreview()
+            clearLasso()
             paper.clearHighlightPreview()
             updateGestures()
             openWheel(at: p, editor: editor)
@@ -1145,9 +1209,21 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         items.append(ToolWheel.Item(tool: .eraser, label: "Eraser", color: nil, highlighter: false, symbol: "eraser"))
         items.append(ToolWheel.Item(tool: .lasso, label: "Lasso", color: nil, highlighter: false, symbol: "lasso"))
         let current: PenTool = editor.tool == .shape ? .ink(editor.currentPen.id) : editor.tool
-        let w = ToolWheel(frame: bounds, center: p, items: items, current: current)
-        w.onPick = { [weak self] t in
-            if let t { self?.editor?.pickFromWheel(t) }
+        let pen = editor.currentPen
+        let sizes = PenSizes.of(highlighter: pen.highlighter)
+        // ink in the page's own colour can be dark, and the wheel is dark too
+        let shown = color(pen.color)
+        let w = ToolWheel(frame: bounds, center: p, items: items, current: current,
+                          sizeColor: shown.lightness < 0.35 ? UIColor(white: 0.92, alpha: 1) : shown, highlighter: pen.highlighter,
+                          currentSize: sizes.firstIndex(of: PenSizes.nearest(pen.width, in: sizes)) ?? 0)
+        w.onPick = { [weak self] t, size in
+            if let editor = self?.editor {
+                let chosen = self?.hasInkSelection == true
+                if let size {
+                    if !chosen, case .ink(let id)? = t { editor.setSize(size, pen: id) } else { editor.setSize(size, pen: nil) }
+                }
+                if let t { editor.pickFromWheel(t) }
+            }
             self?.wheel?.removeFromSuperview()
             self?.wheel = nil
         }
@@ -1223,8 +1299,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         saveNow()
     }
 
-    /// Put a picture in the middle of what you are looking at.
-    func insertPicture(_ data: Data) {
+    /// Put a picture in the middle of what you are looking at, or where you pasted it.
+    func insertPicture(_ data: Data, at spot: CGPoint? = nil) {
         guard let d = doc, let image = UIImage(data: data) else { return }
         let maxSide: CGFloat = 1600
         let scale = min(1, maxSide / max(image.size.width, image.size.height))
@@ -1240,9 +1316,10 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let visible = CGRect(x: canvas.contentOffset.x / z, y: canvas.contentOffset.y / z, width: canvas.bounds.width / z, height: canvas.bounds.height / z)
         let w = min(520, size.width, visible.width * 0.6)
         let h = w * size.height / size.width
+        let mid = spot ?? CGPoint(x: visible.midX, y: visible.midY)
         let pid = newId()
-        let item: JSON = .object(["id": .string(pid), "x": .number(Double((visible.midX - w / 2).rounded())),
-                                  "y": .number(Double((visible.midY - h / 2).rounded())), "w": .number(Double(w.rounded())),
+        let item: JSON = .object(["id": .string(pid), "x": .number(Double(max(0, mid.x - w / 2).rounded())),
+                                  "y": .number(Double(max(0, mid.y - h / 2).rounded())), "w": .number(Double(w.rounded())),
                                   "h": .number(Double(h.rounded())), "r": 0, "back": false, "src": .string(src)])
         let old = d.images
         setImages(old + [item], undoTo: old, name: "Add picture")
@@ -1273,7 +1350,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             return
         }
         dirty = false
-        let drawing = canvas.drawing
+        let drawing = pageDrawing
         if wait {
             let strokes = Perf.measure("save: now") { inkSaver.convertNow(drawing, auto: auto) }
             finishSave(strokes, pageId: id, library: library)
@@ -1288,9 +1365,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// The ink written since the page was last saved, as saved strokes (nil: the page already has all of it).
     /// For the few changes that work out the page's size again, which follows the ink.
+    /// The page's ink, also while some of it follows the finger.
+    private var pageDrawing: PKDrawing { inkLifted ? lastDrawing : canvas.drawing }
+
     private func inkSinceSave() -> [Stroke]? {
         guard dirty || inkSaver.busy else { return nil }
-        return inkSaver.convertNow(canvas.drawing, auto: auto)
+        return inkSaver.convertNow(pageDrawing, auto: auto)
     }
 
     /// The ink is ready: put it into the page as it is now (pictures and text may have changed meanwhile) and write it.
@@ -1324,14 +1404,14 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
         layoutTitleField()
         layoutTextBox()
-        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }
+        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }; if inkSelection != nil { layoutInkBox() }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === canvas else { return }
         layoutTitleField()
         layoutTextBox()
-        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }
+        if selectedPicture != nil { layoutSelection() }; if selectedBlock != nil { layoutBlockBox() }; if inkSelection != nil { layoutInkBox() }
         guard !paper.pdf.pages.isEmpty else { return }
         visibleChanged(settled: false)
         updatePDFStatus()
@@ -1372,12 +1452,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
 extension PageCanvasHost {
     /// A point on screen (this view) on the page, in page units.
-    private func pagePoint(_ p: CGPoint) -> CGPoint {
+    func pagePoint(_ p: CGPoint) -> CGPoint {
         let z = max(canvas.zoomScale, 0.01), o = canvas.contentOffset
         return CGPoint(x: (p.x + o.x) / z, y: (p.y + o.y) / z)
     }
 
-    private func screenPoint(_ x: Double, _ y: Double) -> CGPoint {
+    func screenPoint(_ x: Double, _ y: Double) -> CGPoint {
         let z = canvas.zoomScale, o = canvas.contentOffset
         return CGPoint(x: CGFloat(x) * z - o.x, y: CGFloat(y) * z - o.y)
     }
@@ -1385,25 +1465,48 @@ extension PageCanvasHost {
     private func picture(_ id: String) -> JSON? { doc?.images.first { $0["id"]?.string == id } }
 
     /// The picture on top at this page point.
-    private func pictureAt(_ p: CGPoint) -> String? {
+    func pictureAt(_ p: CGPoint) -> String? {
         doc?.images.reversed().first { PictureBox($0).contains(Double(p.x), Double(p.y), slop: 2) }?["id"]?.string
     }
 
     @objc fileprivate func pictureTapped(_ g: UITapGestureRecognizer) {
-        guard !reading, g.state == .ended else { return }
+        guard !reading, g.state == .ended, !pressHandled else { return }
         let loc = g.location(in: self)
         let p = pagePoint(loc)
         if textBox != nil {
             if let f = editingFrame, f.insetBy(dx: -6, dy: -6).contains(p) { return }
             endTextEdit()
         }
+        if setup?.tool == .lasso {
+            if !PaperView.titleRect(a4: titleOnA4).contains(p) { lassoTapped(loc) }
+            return
+        }
         guard setup?.tool == .type else {
             if !pictureTouchIsPencil, let id = paper.pinAt(p) { openPin(id) }
             return
         }
-        // text and links are drawn over pictures
-        if let id = paper.blockAt(p) { selectBlock(id); return }
-        if let id = pictureAt(p) { selectPicture(id) } else { deselectPicture(); deselectBlock() }
+        // text and links are drawn over pictures; a tap on text puts the cursor there
+        if let id = paper.blockAt(p) {
+            if paper.isPin(id) || blockLocked(id) { selectBlock(id) } else { editBlock(id, tapAt: loc) }
+            return
+        }
+        if let id = pictureAt(p) { selectPicture(id); return }
+        // the first tap outside a chosen thing lets it go; a tap on an empty place starts typing there
+        if selectedPicture != nil || selectedBlock != nil { deselectPicture(); deselectBlock(); return }
+        if !PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(p) { typeHere(p, html: nil) }
+    }
+
+    /// Type, press and hold: choose the text or picture there, or the Paste menu on an empty place.
+    private func pressedWithType(at loc: CGPoint) {
+        let p = pagePoint(loc)
+        if textBox != nil {
+            if let f = editingFrame, f.insetBy(dx: -6, dy: -6).contains(p) { return }
+            endTextEdit()
+        }
+        if let id = paper.blockAt(p) { selectBlock(id) } else if let id = pictureAt(p) { selectPicture(id) } else {
+            deselectPicture(); deselectBlock()
+            showPageMenu(at: loc)
+        }
     }
 
     func selectPicture(_ id: String) {
@@ -1488,7 +1591,11 @@ extension PageCanvasHost {
         guard let id = selectedPicture, let d = doc else { return }
         switch a {
         case .done: deselectPicture()
-        case .edit, .open: break
+        case .copy: if let o = picture(id) { copyPart(o, image: true) }
+        case .cut:
+            if let o = picture(id) { copyPart(o, image: true) }
+            deselectPicture()
+            setImages(d.images.filter { $0["id"]?.string != id }, undoTo: d.images, name: "Cut")
         case .delete:
             let old = d.images
             deselectPicture()
@@ -1507,6 +1614,7 @@ extension PageCanvasHost {
                 let nb = a == .straighten ? b.turned(by: -b.r) : b.turned(by: a == .rotateLeft ? -90 : 90)
                 return nb.apply(to: o)
             }
+        default: break
         }
     }
 
@@ -1571,7 +1679,7 @@ extension PageCanvasHost {
         let a = pagePoint(r.origin), b = pagePoint(CGPoint(x: r.maxX, y: r.maxY))
         let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
         // ink mostly inside the box, pictures and text whose middle is inside it
-        let strokes = inkSaver.convertNow(canvas.drawing, auto: auto).filter { s in
+        let strokes = inkSaver.convertNow(pageDrawing, auto: auto).filter { s in
             let n = s.pointCount
             guard n > 0 else { return false }
             var inside = 0
@@ -1734,6 +1842,15 @@ extension PageCanvasHost: UITextViewDelegate {
         let x = max(8, v.midX - w / 2)
         let y = v.minY + max(20, v.height * 0.28)
         beginTextEdit(id: nil, html: html ?? "", frame: CGRect(x: x, y: y, width: w, height: 28), tapAt: nil)
+        if html != nil { textChanged = true }
+    }
+
+    /// A cursor at this place on the page, ready to type (with `html` already in the box: pasted words).
+    func typeHere(_ p: CGPoint, html: String?) {
+        guard doc != nil, !reading else { return }
+        let right = max(visibleRect.maxX, p.x + 1)
+        let w = min(520, max(200, right - p.x - 16))
+        beginTextEdit(id: nil, html: html ?? "", frame: CGRect(x: max(4, p.x), y: max(4, p.y - 14), width: w, height: 28), tapAt: nil)
         if html != nil { textChanged = true }
     }
 
@@ -2218,6 +2335,12 @@ extension PageCanvasHost {
         switch a {
         case .done: deselectBlock()
         case .edit: editBlock(id, tapAt: nil)
+        case .copy: if let o = block(id) { copyPart(o, image: false) }
+        case .cut:
+            if let o = block(id) { copyPart(o, image: false) }
+            deselectBlock()
+            setBlocks(d.blocks.filter { $0["id"]?.string != id }, undoTo: d.blocks, name: "Cut")
+            saveNow()
         case .open: openPin(id)
         case .delete:
             let old = d.blocks
@@ -2243,13 +2366,13 @@ extension PageCanvasHost {
     }
 
     /// A link to a page (or a line on it) as a small pin in the middle of what you see; Type moves it.
-    func insertPin(page: String, block: String, label: String) {
+    func insertPin(page: String, block: String, label: String, at spot: CGPoint? = nil) {
         guard let d = doc, !reading else { return }
         endTextEdit()
         let v = visibleRect
         let id = newId()
         let html = "<a class=\"nlink\" contenteditable=\"false\" data-p=\"\(page)\" data-b=\"\(block)\" href=\"#\">" + RichText.escape(label) + "</a>"
-        let o: JSON = .object(["id": .string(id), "x": .number(Double((v.midX - 80).rounded())), "y": .number(Double((v.minY + v.height * 0.3).rounded())),
+        let o: JSON = .object(["id": .string(id), "x": .number(Double((spot?.x ?? v.midX - 80).rounded())), "y": .number(Double((spot?.y ?? v.minY + v.height * 0.3).rounded())),
                                "w": .number(220), "html": .string(html)])
         setBlocks(d.blocks + [o], undoTo: d.blocks, name: "Add link")
         saveNow()

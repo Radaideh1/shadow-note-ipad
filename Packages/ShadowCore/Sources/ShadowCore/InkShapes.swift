@@ -105,6 +105,60 @@ public enum InkShapes {
         return out
     }
 
+    // MARK: lasso
+
+    /// Is this point inside the loop (closed by itself from its end to its start)?
+    public static func contains(_ loop: [P], _ x: Double, _ y: Double) -> Bool {
+        var inside = false
+        var j = loop.count - 1
+        for i in loop.indices {
+            let a = loop[i], b = loop[j]
+            if (a.y > y) != (b.y > y), x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+            j = i
+        }
+        return inside
+    }
+
+    /// Indexes of the strokes a lasso loop takes: at least half of the stroke is inside it.
+    public static func lassoed(by loop: [P], strokes: [[P]]) -> [Int] {
+        guard loop.count >= 3 else { return [] }
+        let b = bounds(loop)
+        var out: [Int] = []
+        for (i, s) in strokes.enumerated() where !s.isEmpty {
+            // measured along the stroke, so a long straight line of two points counts right too
+            var inside = 0, all = 0
+            func look(_ x: Double, _ y: Double) {
+                all += 1
+                if x >= b.minX, x <= b.maxX, y >= b.minY, y <= b.maxY, contains(loop, x, y) { inside += 1 }
+            }
+            look(s[0].x, s[0].y)
+            for k in 1..<max(s.count, 1) {
+                let a = s[k - 1], c = s[k]
+                let n = max(1, min(200, Int(hypot(c.x - a.x, c.y - a.y) / 6)))
+                for q in 1...n { let t = Double(q) / Double(n); look(a.x + (c.x - a.x) * t, a.y + (c.y - a.y) * t) }
+            }
+            if inside * 2 >= all { out.append(i) }
+        }
+        return out
+    }
+
+    /// The stroke closest to a tap, if it is within reach (the top one when several are as close).
+    public static func nearest(_ x: Double, _ y: Double, strokes: [[P]], reach: Double) -> Int? {
+        var best: (Int, Double)?
+        for (i, s) in strokes.enumerated() {
+            guard let first = s.first else { continue }
+            var d = hypot(first.x - x, first.y - y)
+            for k in 1..<max(s.count, 1) {
+                let a = s[k - 1], b = s[k]
+                let dx = b.x - a.x, dy = b.y - a.y
+                let t = max(0, min(1, ((x - a.x) * dx + (y - a.y) * dy) / max(dx * dx + dy * dy, 1e-9)))
+                d = min(d, hypot(x - a.x - t * dx, y - a.y - t * dy))
+            }
+            if d <= reach, d <= (best?.1 ?? .infinity) { best = (i, d) }
+        }
+        return best?.0
+    }
+
     // MARK: ruler
 
     /// If a stroke starts close to the ruler's edge (the line through `e0`–`e1`), the straight line it should become,

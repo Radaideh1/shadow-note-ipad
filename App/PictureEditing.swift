@@ -1,5 +1,6 @@
 import UIKit
 import SwiftUI
+import ShadowCore
 
 private extension UIColor {
     static var accentNow: UIColor { UIColor(Theme.accent) }
@@ -10,10 +11,19 @@ private extension UIColor {
 /// The frame around a chosen picture or template: drag inside to move it, a corner to make it bigger or smaller,
 /// the round handle on top to turn it, two fingers to do both; buttons above it to turn, lock or delete it.
 final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
-    enum Action { case rotateLeft, rotateRight, straighten, lock, unlock, delete, done, edit, open }
+    enum Action {
+        case rotateLeft, rotateRight, straighten, lock, unlock, delete, done, edit, open
+        case cut, copy, paste, duplicate
+        /// a colour (`#rrggbb` or `auto`), a thickness (its place in `PenSizes`)
+        case color(String), size(Int)
+    }
     enum Drag: Equatable { case move, corner(Int), rotate }
-    /// a picture turns; a text box only moves and gets wider or narrower; a link pin only moves
-    enum Kind { case picture, text, pin }
+    /// a picture and ink turn; a text box only moves and gets wider or narrower; a link pin only moves
+    enum Kind { case picture, text, pin, ink
+        var turns: Bool { self == .picture || self == .ink }
+    }
+    /// the colours in the ink's colour menu (your pens' colours)
+    var colours: (() -> [String])?
 
     var kind: Kind = .picture {
         didSet { if kind != oldValue { buildBar() } }
@@ -127,12 +137,15 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
 
     private func buildBar() {
         bar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if kind == .ink { buildInkBar(); return }
         if kind != .picture {
             if kind == .pin { bar.addArrangedSubview(button("arrow.up.right", text: " Open", label: "Open link", action: .open)) }
             if locked {
                 bar.addArrangedSubview(button("lock.open", text: " Unlock", label: "Unlock", action: .unlock))
             } else {
                 if kind == .text { bar.addArrangedSubview(button("pencil", text: " Edit", label: "Edit text", action: .edit)) }
+                bar.addArrangedSubview(button("scissors", label: "Cut", action: .cut))
+                bar.addArrangedSubview(button("doc.on.doc", label: "Copy", action: .copy))
                 bar.addArrangedSubview(button("lock", label: "Lock", action: .lock))
                 bar.addArrangedSubview(button("trash", label: "Delete", action: .delete, danger: true))
             }
@@ -145,10 +158,38 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
             bar.addArrangedSubview(button("rotate.left", label: "Rotate left", action: .rotateLeft))
             bar.addArrangedSubview(button("rotate.right", label: "Rotate right", action: .rotateRight))
             bar.addArrangedSubview(button(nil, text: "0°", label: "Straighten", action: .straighten))
+            bar.addArrangedSubview(button("scissors", label: "Cut", action: .cut))
+            bar.addArrangedSubview(button("doc.on.doc", label: "Copy", action: .copy))
             bar.addArrangedSubview(button("lock", label: "Lock picture", action: .lock))
             bar.addArrangedSubview(button("trash", label: "Delete picture", action: .delete, danger: true))
         }
         bar.addArrangedSubview(button("checkmark", label: "Done with picture", action: .done))
+    }
+
+    private func buildInkBar() {
+        bar.addArrangedSubview(button("scissors", label: "Cut", action: .cut))
+        bar.addArrangedSubview(button("doc.on.doc", label: "Copy", action: .copy))
+        bar.addArrangedSubview(button("doc.on.clipboard", label: "Paste", action: .paste))
+        bar.addArrangedSubview(button("plus.square.on.square", label: "Duplicate", action: .duplicate))
+        let colour = button("paintpalette", label: "Colour", action: .done)
+        colour.showsMenuAsPrimaryAction = true
+        colour.menu = UIMenu(title: "Colour", children: [UIDeferredMenuElement.uncached { [weak self] done in
+            done((self?.colours?() ?? []).map { c in
+                let dot = UIImage(systemName: "circle.fill")?.withTintColor(InkConvert.color(hex: c) ?? .label, renderingMode: .alwaysOriginal)
+                return UIAction(title: ColourName.of(c), image: dot) { _ in self?.onAction?(.color(c)) }
+            })
+        }])
+        bar.addArrangedSubview(colour)
+        let size = button("lineweight", label: "Thickness", action: .done)
+        size.showsMenuAsPrimaryAction = true
+        size.menu = UIMenu(title: "Thickness", children: PenSizes.pen.indices.map { i in
+            UIAction(title: "Size \(i + 1)", image: PenSizes.picture(i)) { [weak self] _ in self?.onAction?(.size(i)) }
+        })
+        bar.addArrangedSubview(size)
+        bar.addArrangedSubview(button("rotate.left", label: "Rotate left", action: .rotateLeft))
+        bar.addArrangedSubview(button("rotate.right", label: "Rotate right", action: .rotateRight))
+        bar.addArrangedSubview(button("trash", label: "Delete", action: .delete, danger: true))
+        bar.addArrangedSubview(button("checkmark", label: "Done", action: .done))
     }
 
     /// Put the frame on the picture: its corners (top-left, top-right, bottom-right, bottom-left) and the turn handle.
@@ -167,7 +208,7 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
         let lp = UIBezierPath(); lp.move(to: topMid); lp.addLine(to: k)
         knobLine.path = lp.cgPath
         knobLine.strokeColor = acc
-        let turns = kind == .picture
+        let turns = kind.turns
         knobLine.isHidden = l || !turns
         for (i, h) in handleLayers.enumerated() {
             h.path = UIBezierPath(ovalIn: CGRect(x: c[i].x - 7, y: c[i].y - 7, width: 14, height: 14)).cgPath
@@ -209,18 +250,21 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func cornerAt(_ p: CGPoint) -> Int? {
-        guard !locked, kind != .pin else { return nil }
+        guard !locked, kind != .pin, corners.count == 4 else { return nil }
         let near = corners.enumerated().map { ($0.offset, hypot($0.element.x - p.x, $0.element.y - p.y)) }.min { $0.1 < $1.1 }
-        if let near, near.1 < 26 { return near.0 }
+        // inside a small frame most of it moves the thing; only close to a corner it changes the size
+        let short = min(hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y), hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y))
+        let reach = polygonContains(p, grow: 0) ? min(26, max(8, short * 0.22)) : 26
+        if let near, near.1 < reach { return near.0 }
         return nil
     }
 
-    private func onKnob(_ p: CGPoint) -> Bool { !locked && kind == .picture && hypot(knobPoint.x - p.x, knobPoint.y - p.y) < 26 }
+    private func onKnob(_ p: CGPoint) -> Bool { !locked && kind.turns && hypot(knobPoint.x - p.x, knobPoint.y - p.y) < 26 }
 
     /// Touches on the frame, its handles and the buttons are ours; everywhere else they go to the page.
     override func point(inside p: CGPoint, with event: UIEvent?) -> Bool {
         if barBack.frame.contains(p) { return true }
-        return polygonContains(p, grow: 12) || cornerAt(p) != nil || onKnob(p)
+        return polygonContains(p, grow: kind == .ink ? 18 : 12) || cornerAt(p) != nil || onKnob(p)
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -232,7 +276,7 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
         if barBack.frame.contains(p) { return false }
         if g === tap { return onTap != nil && kind == .text && !locked }
         if locked { return false }
-        if (g === pinch || g === turn) && kind != .picture { return false }
+        if (g === pinch || g === turn) && !kind.turns { return false }
         return super.gestureRecognizerShouldBegin(g)
     }
 
@@ -243,7 +287,11 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
         if g.state == .began {
             let t = g.translation(in: self)
             dragStart = CGPoint(x: now.x - t.x, y: now.y - t.y)
-            if onKnob(dragStart) { drag = .rotate } else if let c = cornerAt(dragStart) { drag = .corner(c) } else { drag = .move }
+            if onKnob(dragStart) { drag = .rotate } else if let c = cornerAt(dragStart) { drag = .corner(c) } else {
+                drag = .move
+                // it starts to follow from where the finger is now, without a jump
+                dragStart = now
+            }
         }
         onDrag?(drag, dragStart, now, g.state)
     }

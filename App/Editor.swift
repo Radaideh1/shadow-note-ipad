@@ -13,10 +13,10 @@ struct PenDef: Codable, Equatable, Identifiable {
     var width: Double
 
     static let defaults: [PenDef] = [
-        PenDef(id: "p1", highlighter: false, color: "auto", width: 3.5),
-        PenDef(id: "p2", highlighter: false, color: "#e5534b", width: 3.5),
-        PenDef(id: "p3", highlighter: false, color: "#4f8ff7", width: 3.5),
-        PenDef(id: "p4", highlighter: false, color: "#3fbf7f", width: 5),
+        PenDef(id: "p1", highlighter: false, color: "auto", width: 2),
+        PenDef(id: "p2", highlighter: false, color: "#e5534b", width: 2),
+        PenDef(id: "p3", highlighter: false, color: "#4f8ff7", width: 2),
+        PenDef(id: "p4", highlighter: false, color: "#3fbf7f", width: 3.5),
         PenDef(id: "h1", highlighter: true, color: "#ffe14d", width: 18),
         PenDef(id: "h2", highlighter: true, color: "#7dff9a", width: 18),
     ]
@@ -79,6 +79,8 @@ final class Editor {
     @ObservationIgnored weak var host: PageCanvasHost?
     /// open a page (and line) a link pin points to; set by the main view
     @ObservationIgnored var openLink: ((String, String) -> Void)?
+    /// a page's title, for the link to it; set by the main view
+    @ObservationIgnored var linkLabel: ((String) -> String)?
     @ObservationIgnored private let hosts = NSHashTable<PageCanvasHost>.weakObjects()
     /// 0 = left (or the only page), 1 = right
     private(set) var activeSide = 0
@@ -111,10 +113,21 @@ final class Editor {
     init() {
         let d = UserDefaults.standard
         if let data = d.data(forKey: "pens"), let list = try? JSONDecoder().decode([PenDef].self, from: data), !list.isEmpty {
-            pens = list
+            // pens kept from before get the closest of the fixed sizes (they were counted differently then)
+            pens = d.integer(forKey: "pens.sizes") >= 6 ? list : list.map { (p: PenDef) -> PenDef in
+                var q = p
+                let old: [Double] = [1.5, 3, 5, 8, 12]
+                if !p.highlighter {
+                    let i = old.indices.min { abs(old[$0] - p.width) < abs(old[$1] - p.width) } ?? 1
+                    q.width = PenSizes.pen[i + 1]
+                } else { q.width = PenSizes.nearest(p.width, in: PenSizes.highlighter) }
+                return q
+            }
         } else {
             pens = PenDef.defaults
         }
+        d.set(6, forKey: "pens.sizes")
+        if let data = try? JSONEncoder().encode(pens) { d.set(data, forKey: "pens") }
         pointEraser = d.bool(forKey: "eraser.point")
         scribble = d.object(forKey: "eraser.scribble") as? Bool ?? true
         shape = InkShapes.Shape(rawValue: d.string(forKey: "shape") ?? "") ?? .line
@@ -138,6 +151,9 @@ final class Editor {
     }
 
     func select(_ t: PenTool) {
+        // with ink chosen by the lasso, a pen gives it its colour (like OneNote); when it has that colour already,
+        // the pen is taken to write
+        if case .ink(let id) = t, let p = pen(id), host?.hasInkSelection == true, host?.restyleInk(color: p.color) == true { return }
         tool = t
         if case .ink(let id) = t { lastInk = id; UserDefaults.standard.set(id, forKey: "pen.last") }
     }
@@ -152,10 +168,18 @@ final class Editor {
         select(t)
     }
 
+    /// A thickness from the wheel (its place in `PenSizes`): for the chosen ink, or for the pen picked with it.
+    func setSize(_ i: Int, pen id: String?) {
+        if id == nil, host?.hasInkSelection == true { _ = host?.restyleInk(size: i); return }
+        guard var p = pen(id ?? lastInk) else { return }
+        p.width = PenSizes.of(highlighter: p.highlighter)[i]
+        update(p)
+    }
+
     @discardableResult
     func addPen(highlighter: Bool) -> String {
         let base = highlighter ? PenDef(id: "", highlighter: true, color: "#ffa94d", width: 18)
-                               : PenDef(id: "", highlighter: false, color: "#986ee2", width: 3.5)
+                               : PenDef(id: "", highlighter: false, color: "#986ee2", width: 2)
         var p = base
         p.id = (highlighter ? "h" : "p") + newId()
         pens.append(p)
@@ -178,23 +202,15 @@ final class Editor {
         if tool == .ink(id) { select(.ink(lastInk)) }
     }
 
-    func movePen(_ id: String, by step: Int) {
-        guard let i = pens.firstIndex(where: { $0.id == id }) else { return }
-        let j = i + step
-        guard j >= 0, j < pens.count else { return }
-        pens.swapAt(i, j)
-        savePens()
+    /// Dragging in the toolbar; `savePens` when it is let go.
+    func movePen(_ id: String, to place: Int) {
+        guard let from = pens.firstIndex(where: { $0.id == id }), pens.indices.contains(place), from != place else { return }
+        let p = pens.remove(at: from)
+        pens.insert(p, at: place)
     }
 
-    /// Put a pen just before another one (dragging in the toolbar).
-    func movePen(_ id: String, before target: String) {
-        guard let from = pens.firstIndex(where: { $0.id == id }) else { return }
-        let p = pens.remove(at: from)
-        let to = pens.firstIndex(where: { $0.id == target }) ?? pens.count
-        // dropping on a pen further right puts it after that pen
-        pens.insert(p, at: from <= to ? min(to + 1, pens.count) : to)
-        savePens()
-    }
+    /// when the last drag of a pen ended (lifting the finger then is not a tap on the pen)
+    @ObservationIgnored var penMoveEnds = Date.distantPast
 
     func resetPens() {
         pens = PenDef.defaults
@@ -202,7 +218,7 @@ final class Editor {
         select(.ink(pens[0].id))
     }
 
-    private func savePens() {
+    func savePens() {
         if let data = try? JSONEncoder().encode(pens) { UserDefaults.standard.set(data, forKey: "pens") }
     }
 
@@ -245,7 +261,7 @@ final class Editor {
         host?.insertText(f.string(from: Date()))
     }
     /// a link to another page or line, copied before (Copy link, on the iPad or the web app)
-    func pasteLink(label: (String) -> String) {
+    func pasteLink(at spot: CGPoint? = nil) {
         guard let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), s.hasPrefix("nlink:") else {
             notice = "Copy a link first: Home › Copy link, or Insert › Copy page link"
             return
@@ -254,7 +270,7 @@ final class Editor {
         guard let p = parts.first, p.range(of: "^[\\w-]{1,60}$", options: .regularExpression) != nil else { return }
         let b = parts.count > 1 && parts[1].range(of: "^[\\w-]{1,60}$", options: .regularExpression) != nil ? parts[1] : ""
         select(.type)
-        host?.insertPin(page: p, block: b, label: label(p))
+        host?.insertPin(page: p, block: b, label: linkLabel?(p) ?? "Page", at: spot)
     }
     func copyPageLink() {
         guard let id = host?.pageId else { return }

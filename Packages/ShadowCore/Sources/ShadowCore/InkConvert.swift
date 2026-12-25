@@ -21,6 +21,12 @@ public enum InkConvert {
         w * min(max(0.35 + 1.3 * pressure, 0.35), 1.65)
     }
 
+    /// PencilKit's pen does not draw a point as wide as its size: 3 is drawn 2 wide, 12 is drawn 20 wide, and 2 or less
+    /// cannot be seen at all (measured: `testPensAreDrawnAsThickAsSaved`). These two go from the width you see to the
+    /// size PencilKit needs, and back. Highlighters are drawn by the app, at their size.
+    public static func pointSize(_ width: CGFloat, marker: Bool = false) -> CGFloat { marker ? width : max(width, 0) / 2 + 2 }
+    public static func visibleWidth(_ size: CGFloat, marker: Bool = false) -> CGFloat { marker ? size : max(size * 2 - 4, 0.1) }
+
     public static func color(hex: String) -> InkColor? {
         guard let (r, g, b) = Paper.rgb(hex) else { return nil }
         return InkColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
@@ -61,17 +67,24 @@ public enum InkConvert {
         let ax: Int, ay: Int, bx: Int, by: Int
         let width: Int
         let masked: Bool
+        /// red, green and blue in one number: a stroke given another colour is a changed stroke
+        let color: Int
+    }
+
+    static func packed(_ c: InkColor) -> Int {
+        guard let (r, g, b) = components(c) else { return -1 }
+        return Int((r * 255).rounded()) << 16 | Int((g * 255).rounded()) << 8 | Int((b * 255).rounded())
     }
 
     static func fingerprint(_ s: PKStroke) -> Fingerprint {
         let p = s.path
         func r(_ v: CGFloat) -> Int { Int((v * 10).rounded()) }
         guard let f = p.first, let l = p.last else {
-            return Fingerprint(marker: false, count: 0, ax: 0, ay: 0, bx: 0, by: 0, width: 0, masked: false)
+            return Fingerprint(marker: false, count: 0, ax: 0, ay: 0, bx: 0, by: 0, width: 0, masked: false, color: 0)
         }
         let a = f.location.applying(s.transform), b = l.location.applying(s.transform)
         return Fingerprint(marker: s.ink.inkType == .marker, count: p.count, ax: r(a.x), ay: r(a.y), bx: r(b.x), by: r(b.y),
-                           width: r(f.size.width), masked: s.mask != nil)
+                           width: r(f.size.width), masked: s.mask != nil, color: packed(s.ink.color))
     }
 
     /// One saved stroke as a PencilKit stroke.
@@ -90,7 +103,7 @@ public enum InkConvert {
         pts.reserveCapacity(max(n, 2))
         for i in 0..<n {
             let pr = s.points[i * 3 + 2]
-            let w = CGFloat(even ? s.width : pressureWidth(s.width, pr))
+            let w = pointSize(CGFloat(even ? s.width : pressureWidth(s.width, pr)), marker: s.tool == .hl)
             pts.append(PKStrokePoint(location: CGPoint(x: s.points[i * 3], y: s.points[i * 3 + 1]),
                                      timeOffset: TimeInterval(i) * 0.008,
                                      size: CGSize(width: w, height: w),
@@ -161,6 +174,52 @@ public enum InkConvert {
         return Saved(strokes: out, originals: next)
     }
 
+    // MARK: changing selected ink
+
+    private static func rebuilt(_ s: PKStroke, ink: PKInk, by t: CGAffineTransform, widths k: CGFloat) -> PKStroke {
+        let marker = ink.inkType == .marker
+        let pts = s.path.map { p in
+            let w = pointSize(visibleWidth(p.size.width, marker: marker) * k, marker: marker)
+            return PKStrokePoint(location: p.location.applying(t), timeOffset: p.timeOffset,
+                          size: CGSize(width: w, height: w),
+                          opacity: p.opacity, force: p.force, azimuth: p.azimuth, altitude: p.altitude)
+        }
+        let path = PKStrokePath(controlPoints: pts, creationDate: s.path.creationDate)
+        guard let old = s.mask else { return PKStroke(ink: ink, path: path, transform: .identity, mask: nil) }
+        // the part the eraser left moves with the stroke
+        #if canImport(UIKit)
+        let mask = UIBezierPath(cgPath: old.cgPath)
+        mask.apply(t)
+        #else
+        let mask = old.copy() as! NSBezierPath
+        mask.transform(using: AffineTransform(m11: t.a, m12: t.b, m21: t.c, m22: t.d, tX: t.tx, tY: t.ty))
+        #endif
+        return PKStroke(ink: ink, path: path, transform: .identity, mask: mask)
+    }
+
+    /// The stroke moved, turned or made bigger (its thickness grows with it).
+    public static func moved(_ s: PKStroke, by t: CGAffineTransform) -> PKStroke {
+        let k = sqrt(abs(t.a * t.d - t.b * t.c))
+        let own = s.transform
+        return rebuilt(s, ink: s.ink, by: own.concatenating(t), widths: k * sqrt(abs(own.a * own.d - own.b * own.c)))
+    }
+
+    /// The stroke in another colour, or with another thickness (its own thick and thin parts stay).
+    public static func restyled(_ s: PKStroke, color: InkColor?, width: CGFloat?) -> PKStroke {
+        var ink = s.ink
+        if let color { ink = PKInk(ink.inkType, color: ink.inkType == .marker ? color.withAlphaComponent(hiddenHighlightAlpha) : color) }
+        let now = medianWidth(s)
+        let t = s.transform
+        let k = sqrt(abs(t.a * t.d - t.b * t.c))
+        return rebuilt(s, ink: ink, by: t, widths: width.map { $0 / max(now, 0.01) } ?? k)
+    }
+
+    /// How thick the stroke looks (the middle one of its points).
+    public static func medianWidth(_ s: PKStroke) -> CGFloat {
+        let w = s.path.map(\.size.width).sorted()
+        return w.isEmpty ? 3 : visibleWidth(w[w.count / 2], marker: s.ink.inkType == .marker)
+    }
+
     /// One PencilKit stroke as saved strokes (several if part of it was erased).
     public static func webStrokes(_ pk: PKStroke, auto: InkColor) -> [Stroke] {
         let isHL = pk.ink.inkType == .marker
@@ -170,7 +229,7 @@ public enum InkConvert {
             var visible = true
             if let m = pk.mask { visible = m.contains(p.location) }
             if visible {
-                runs[runs.count - 1].append((p.location.applying(pk.transform), p.size.width))
+                runs[runs.count - 1].append((p.location.applying(pk.transform), visibleWidth(p.size.width, marker: isHL)))
             } else if !(runs.last?.isEmpty ?? true) {
                 runs.append([])
             }

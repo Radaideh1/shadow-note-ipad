@@ -51,6 +51,10 @@ struct MainView: View {
         .environment(editor)
         .onAppear {
             chooseStart()
+            editor.linkLabel = { id in
+                let title = model.item(id)?.title ?? ""
+                return title.isEmpty ? "Untitled page" : title
+            }
             editor.openLink = { page, _ in goToPage(page) }
         }
         .onChange(of: bookId) { _, id in if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) } }

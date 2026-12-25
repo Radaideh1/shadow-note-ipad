@@ -246,8 +246,9 @@ final class InkPreviewRecognizer: UIGestureRecognizer {
 
 // MARK: - tool wheel
 
-/// The circle that opens where you hold the pen still: your first 6 pens, the eraser and the lasso.
-/// Slide to one and lift, or tap one; tapping outside closes it.
+/// The circle that opens where you hold the pen still: six thicknesses around the middle, and around them your first
+/// 6 pens, the eraser and the lasso. Slide to one and lift, or tap. A thickness stays marked so you can go on to a
+/// pen (which then gets it); tapping the middle or outside keeps it for the pen you hold.
 final class ToolWheel: UIView {
     struct Item {
         var tool: PenTool
@@ -257,17 +258,24 @@ final class ToolWheel: UIView {
         var symbol: String?
     }
 
-    var onPick: ((PenTool?) -> Void)?
+    /// the tool picked (nil: closed without one) and the thickness picked (its place in `PenSizes`), if any
+    var onPick: ((PenTool?, Int?) -> Void)?
     private let items: [Item]
     private let middle: CGPoint
     private var buttons: [UIButton] = []
-    private var hovered: Int?
+    private var sizeButtons: [UIButton] = []
+    private var hovered: UIButton?
+    private var pickedSize: Int?
     private let radius: CGFloat = ToolWheel.ringRadius
     private let size: CGFloat = ToolWheel.buttonSize
-    static let ringRadius: CGFloat = 86
+    static let ringRadius: CGFloat = 112
     static let buttonSize: CGFloat = 50
+    static let sizeRadius: CGFloat = 54
+    static let sizeButton: CGFloat = 40
+    /// from the middle out: nothing, thicknesses, pens
+    private static let innerEdge: CGFloat = 28, border: CGFloat = 80
 
-    init(frame: CGRect, center c: CGPoint, items: [Item], current: PenTool) {
+    init(frame: CGRect, center c: CGPoint, items: [Item], current: PenTool, sizeColor: UIColor, highlighter: Bool, currentSize: Int) {
         self.items = items
         // keep the whole wheel on the screen
         let m = Self.ringRadius + Self.buttonSize / 2 + 8
@@ -277,24 +285,31 @@ final class ToolWheel: UIView {
         isAccessibilityElement = false
         accessibilityIdentifier = "toolWheel"
 
-        let disc = UIView(frame: CGRect(x: middle.x - radius - size / 2 - 6, y: middle.y - radius - size / 2 - 6,
-                                        width: (radius + size / 2 + 6) * 2, height: (radius + size / 2 + 6) * 2))
-        disc.backgroundColor = UIColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 0.94)
-        disc.layer.cornerRadius = disc.bounds.width / 2
-        disc.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
-        disc.layer.borderWidth = 1
-        disc.isUserInteractionEnabled = false
-        disc.isAccessibilityElement = false
-        addSubview(disc)
+        func disc(_ r: CGFloat, _ colour: UIColor) {
+            let d = UIView(frame: CGRect(x: middle.x - r, y: middle.y - r, width: r * 2, height: r * 2))
+            d.backgroundColor = colour
+            d.layer.cornerRadius = r
+            d.layer.borderColor = UIColor(white: 1, alpha: 0.08).cgColor
+            d.layer.borderWidth = 1
+            d.isUserInteractionEnabled = false
+            d.isAccessibilityElement = false
+            addSubview(d)
+        }
+        disc(radius + size / 2 + 6, UIColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 0.94))
+        disc(Self.border, UIColor(red: 0.13, green: 0.13, blue: 0.15, alpha: 1))
+
+        for i in PenSizes.pen.indices {
+            let b = round(i, of: PenSizes.pen.count, radius: Self.sizeRadius, side: Self.sizeButton, label: "Size \(i + 1)")
+            b.setImage(PenSizes.picture(i, highlighter: highlighter, color: sizeColor), for: .normal)
+            b.addTarget(self, action: #selector(sizeTapped(_:)), for: .touchUpInside)
+            sizeButtons.append(b)
+        }
+        markSize(currentSize)
 
         for (i, item) in items.enumerated() {
-            let a = -CGFloat.pi / 2 + CGFloat(i) * 2 * .pi / CGFloat(items.count)
-            let b = UIButton(type: .custom)
-            b.frame = CGRect(x: middle.x + radius * cos(a) - size / 2, y: middle.y + radius * sin(a) - size / 2, width: size, height: size)
-            b.layer.cornerRadius = size / 2
+            let b = round(i, of: items.count, radius: radius, side: size, label: item.label)
             b.backgroundColor = UIColor(white: 1, alpha: item.tool == current ? 0.16 : 0.05)
             b.layer.borderWidth = item.tool == current ? 2 : 0
-            b.layer.borderColor = UIColor(Theme.accent).cgColor
             let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
             if let s = item.symbol {
                 b.setImage(UIImage(systemName: s, withConfiguration: cfg), for: .normal)
@@ -314,11 +329,7 @@ final class ToolWheel: UIView {
                     b.tintColor = item.color ?? .white
                 }
             }
-            b.accessibilityLabel = item.label
-            b.accessibilityIdentifier = "wheel." + item.label
-            b.tag = i
             b.addTarget(self, action: #selector(tapped(_:)), for: .touchUpInside)
-            addSubview(b)
             buttons.append(b)
         }
         alpha = 0
@@ -327,37 +338,67 @@ final class ToolWheel: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private func index(at p: CGPoint) -> Int? {
+    /// A round button on a ring; the first one is at the top.
+    private func round(_ i: Int, of n: Int, radius r: CGFloat, side: CGFloat, label: String) -> UIButton {
+        let a = -CGFloat.pi / 2 + CGFloat(i) * 2 * .pi / CGFloat(n)
+        let b = UIButton(type: .custom)
+        b.frame = CGRect(x: middle.x + r * cos(a) - side / 2, y: middle.y + r * sin(a) - side / 2, width: side, height: side)
+        b.layer.cornerRadius = side / 2
+        b.layer.borderColor = UIColor(Theme.accent).cgColor
+        b.accessibilityLabel = label
+        b.accessibilityIdentifier = "wheel." + label
+        b.tag = i
+        addSubview(b)
+        return b
+    }
+
+    private func markSize(_ i: Int) {
+        for (k, b) in sizeButtons.enumerated() {
+            b.backgroundColor = UIColor(white: 1, alpha: k == i ? 0.18 : 0)
+            b.layer.borderWidth = k == i ? 2 : 0
+            b.accessibilityTraits = k == i ? [.button, .selected] : .button
+        }
+    }
+
+    private func button(at p: CGPoint) -> UIButton? {
         let d = hypot(p.x - middle.x, p.y - middle.y)
-        guard d > 28, d < radius + size else { return nil }
+        guard d > Self.innerEdge, d < radius + size else { return nil }
+        let ring = d < Self.border ? sizeButtons : buttons
         let a = atan2(p.y - middle.y, p.x - middle.x) + .pi / 2
-        let step = 2 * CGFloat.pi / CGFloat(items.count)
-        var i = Int(((a / step).rounded()))
-        i = ((i % items.count) + items.count) % items.count
-        return i
+        let step = 2 * CGFloat.pi / CGFloat(ring.count)
+        let i = Int((a / step).rounded())
+        return ring[((i % ring.count) + ring.count) % ring.count]
     }
 
     /// While the pen is still down after opening: light up the one under it.
     func track(_ p: CGPoint) {
-        let i = index(at: p)
-        guard i != hovered else { return }
-        if let h = hovered { buttons[h].transform = .identity }
-        hovered = i
-        if let i { UIView.animate(withDuration: 0.08) { self.buttons[i].transform = CGAffineTransform(scaleX: 1.18, y: 1.18) } }
+        let b = button(at: p)
+        guard b !== hovered else { return }
+        hovered?.transform = .identity
+        hovered = b
+        if let b { UIView.animate(withDuration: 0.08) { b.transform = CGAffineTransform(scaleX: 1.18, y: 1.18) } }
     }
 
     /// The pen lifted: pick what it slid to; lifting where it opened leaves the wheel open for a tap.
     func release(at p: CGPoint) {
-        if let i = index(at: p) { onPick?(items[i].tool) }
-        else if let h = hovered { buttons[h].transform = .identity; hovered = nil }
+        hovered?.transform = .identity
+        hovered = nil
+        guard let b = button(at: p) else { return }
+        if sizeButtons.contains(b) { sizeTapped(b) } else { tapped(b) }
     }
 
-    @objc private func tapped(_ b: UIButton) { onPick?(items[b.tag].tool) }
+    @objc private func tapped(_ b: UIButton) { onPick?(items[b.tag].tool, pickedSize) }
+
+    @objc private func sizeTapped(_ b: UIButton) {
+        pickedSize = b.tag
+        markSize(b.tag)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // a tap outside the buttons closes it
-        if let t = touches.first, hypot(t.location(in: self).x - middle.x, t.location(in: self).y - middle.y) > radius + size / 2 + 6 {
-            onPick?(nil)
-        }
+        // a tap in the middle or outside closes it
+        guard let t = touches.first?.location(in: self) else { return }
+        let d = hypot(t.x - middle.x, t.y - middle.y)
+        if d > radius + size / 2 + 6 || d < Self.innerEdge { onPick?(nil, pickedSize) }
     }
 }

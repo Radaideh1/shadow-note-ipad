@@ -64,6 +64,14 @@ jobs:
           retention-days: 30
 
   simulator:
+    # the tests in three simulators at the same time
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - testOpenAPageAndWrite
+          - testBusyPageStaysSmooth testPDFIsFastAndRemembersPages
+          - testTemplates testPenSizes testLassoTypeAndPaste
     runs-on: macos-15-intel
     timeout-minutes: 100
     steps:
@@ -91,9 +99,11 @@ jobs:
             xcrun simctl terminate "$UDID" com.apple.Preferences >/dev/null 2>&1 || true
             sleep 5
           }
+          ONLY=""
+          for t in ${{ matrix.tests }}; do ONLY="$ONLY -only-testing:ShadowNoteUITests/SmokeTests/$t"; done
           run_tests() {
             rm -rf SmokeTest.xcresult
-            xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" \
+            xcodebuild test -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" $ONLY \
               -derivedDataPath build-sim -resultBundlePath SmokeTest.xcresult CODE_SIGNING_ALLOWED=NO -retry-tests-on-failure -test-iterations 2 -test-timeouts-enabled YES -default-test-execution-time-allowance 480 -maximum-test-execution-time-allowance 600 2>&1 | grep --line-buffered -E "t = |error|Test Case|TEST|Executed|Simulator|PDF STATUS|PDF TIMING|BUSY|EXPORT SHEET|TREE:|SHOT\\|" | grep --line-buffered -vE "Requesting snapshot|Find: |Capturing element|Checking existence|Wait for com.apple.springboard|Check for interrupting" | tee ui.log | grep --line-buffered -E "^Test Case|BUSY|error: -\\["
             return ${PIPESTATUS[0]}
           }
@@ -122,7 +132,7 @@ jobs:
           python3 -c "import json; d=json.load(open('summary.json')); print(json.dumps({k: d.get(k) for k in ('result','totalTestCount','passedTests','failedTests','skippedTests','expectedFailures','testFailures')}, indent=1)[:6000])" || true
           echo "xcodebuild exit code: $code"
           # every test passed and the only error was the runner failing to start once: that is a pass
-          if [ $code -ne 0 ] && python3 -c "import json,sys; d=json.load(open('summary.json')); real=[f for f in d.get('testFailures',[]) if 'failed to initialize for UI testing' not in f.get('failureText','') and 'Failed to terminate' not in f.get('failureText','')]; sys.exit(0 if d.get('passedTests',0)>=3 and not real and d.get('failedTests',0)<=len(d.get('testFailures',[]))-len(real) else 1)"; then
+          if [ $code -ne 0 ] && python3 -c "import json,sys; d=json.load(open('summary.json')); real=[f for f in d.get('testFailures',[]) if 'failed to initialize for UI testing' not in f.get('failureText','') and 'Failed to terminate' not in f.get('failureText','')]; sys.exit(0 if d.get('passedTests',0)>=1 and not real and d.get('failedTests',0)<=len(d.get('testFailures',[]))-len(real) else 1)"; then
             echo "All tests passed; the only errors came from the simulator starting the test runner"
             code=0
           fi
@@ -167,6 +177,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: SmokeTest-results
+          name: SmokeTest-results-${{ strategy.job-index }}
           path: SmokeTest.xcresult
           retention-days: 7

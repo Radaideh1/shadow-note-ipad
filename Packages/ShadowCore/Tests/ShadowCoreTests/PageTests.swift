@@ -107,7 +107,7 @@ final class InkTests: XCTestCase {
         var pts: [PKStrokePoint] = []
         for i in 0..<20 {
             pts.append(PKStrokePoint(location: CGPoint(x: 100 + Double(i) * 5, y: 300), timeOffset: Double(i) * 0.01,
-                                     size: CGSize(width: 3, height: 3), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
+                                     size: CGSize(width: InkConvert.pointSize(3), height: InkConvert.pointSize(3)), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2))
         }
         let red = PKStroke(ink: PKInk(.pen, color: InkConvert.color(hex: "#e5534b")!), path: PKStrokePath(controlPoints: pts, creationDate: Date()), transform: .identity, mask: nil)
         let white = PKStroke(ink: PKInk(.pen, color: auto), path: PKStrokePath(controlPoints: pts, creationDate: Date()), transform: CGAffineTransform(translationX: 0, y: 100), mask: nil)
@@ -134,38 +134,46 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(again, out[0])
     }
 
-    /// How thick PencilKit really draws a stroke with points of a given size (printed: "PROBE").
-    func testHowThickPencilKitDraws() throws {
-        let types: [(String, PKInk.InkType)] = [("pen", .pen), ("monoline", .monoline), ("marker", .marker)]
-        let sizes: [CGFloat] = [0.5, 0.8, 1, 1.5, 2, 3, 5, 8, 12]
-        for (name, type) in types {
-            print("PROBE \(name) tool widths \(type.validWidthRange) default \(type.defaultWidth)")
-            for count in [2, 20] {
-                var line: [String] = []
-                for size in sizes {
-                    let pts = (0..<count).map { i in
-                        PKStrokePoint(location: CGPoint(x: 10 + 100 * Double(i) / Double(count - 1), y: 50), timeOffset: Double(i) * 0.01,
-                                      size: CGSize(width: size, height: size), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
-                    }
-                    let s = PKStroke(ink: PKInk(type, color: InkConvert.color(hex: "#000000")!), path: PKStrokePath(controlPoints: pts, creationDate: Date()))
-                    let img = PKDrawing(strokes: [s]).image(from: CGRect(x: 0, y: 0, width: 120, height: 100), scale: 4)
-                    #if canImport(UIKit)
-                    let made = img.cgImage
-                    #else
-                    let made = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
-                    #endif
-                    guard let cg = made, let ctx = CGContext(data: nil, width: 120, height: 400, bitsPerComponent: 8, bytesPerRow: 480,
-                                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { line.append("?"); continue }
-                    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 120, height: 400))
-                    let px = ctx.data!.bindMemory(to: UInt8.self, capacity: 480 * 400)
-                    var sum = 0.0, top = 0
-                    for y in 0..<400 { let v = Int(px[y * 480 + 60 * 4 + 3]); sum += Double(v) / 255; top = max(top, v) }
-                    line.append("\(size)=\((sum / 4 * 100).rounded() / 100)(\(top))")
-                }
-                print("PROBE \(name) \(count) points: " + line.joined(separator: "  "))
-            }
+    /// Every width is drawn as thick as it says, from a hairline to a thick pen (PencilKit's own sizes are not).
+    func testPensAreDrawnAsThickAsSaved() throws {
+        var seen: [Double] = []
+        for width in [0.5, 0.7, 1.2, 2, 3.5, 6, 10, 16] {
+            let s = InkConvert.pkStroke(Stroke(tool: .pen, color: "#000000", width: width, points: [10, 50, 0.5, 110, 50, 0.5], straight: true), auto: auto)!
+            let img = PKDrawing(strokes: [s]).image(from: CGRect(x: 0, y: 0, width: 120, height: 100), scale: 4)
+            #if canImport(UIKit)
+            let made = img.cgImage
+            #else
+            let made = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #endif
+            let cg = try XCTUnwrap(made)
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: 480, height: 400, bitsPerComponent: 8, bytesPerRow: 1920,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 480, height: 400))
+            let px = ctx.data!.bindMemory(to: UInt8.self, capacity: 1920 * 400)
+            var sum = 0.0
+            for y in 0..<400 { sum += Double(px[y * 1920 + 240 * 4 + 3]) / 255 }
+            print("PROBE saved \(width) is drawn \((sum / 4 * 100).rounded() / 100) wide")
+            XCTAssertEqual(sum / 4, width, accuracy: max(0.35, width * 0.15))
+            XCTAssertGreaterThan(sum / 4, seen.last ?? 0.1, "every step is thicker than the one before")
+            seen.append(sum / 4)
         }
+    }
+
+    func testSelectedInkIsRecolouredMovedAndMadeThicker() {
+        let loaded = InkConvert.drawing(from: [web(#"{"id":"a1","t":"pen","c":"auto","w":2,"p":[10,20,0.5,30,40,0.5,50,20,0.5]}"#)], auto: auto)
+        let s = loaded.drawing.strokes[0]
+        func saved(_ x: PKStroke) -> Stroke { InkConvert.strokes(from: PKDrawing(strokes: [x]), originals: loaded.originals, auto: auto).strokes[0] }
+        // a new colour alone must be saved (the stroke is in the same place)
+        let red = saved(InkConvert.restyled(s, color: InkConvert.color(hex: "#e5534b"), width: nil))
+        XCTAssertEqual(red.color, "#e5534b")
+        XCTAssertEqual(red.width, 2, accuracy: 0.05)
+        XCTAssertEqual(saved(InkConvert.restyled(s, color: nil, width: 6)).width, 6, accuracy: 0.1)
+        // twice as big around (0, 0), and 100 to the right
+        let big = saved(InkConvert.moved(s, by: CGAffineTransform(scaleX: 2, y: 2).concatenating(CGAffineTransform(translationX: 100, y: 0))))
+        XCTAssertEqual(big.points[0], 120, accuracy: 1)
+        XCTAssertEqual(big.points[1], 40, accuracy: 1)
+        XCTAssertEqual(big.width, 4, accuracy: 0.1)
+        XCTAssertEqual(big.color, "auto")
     }
 
     func testAnErasedPartIsNotSaved() {
