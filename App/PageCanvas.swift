@@ -115,7 +115,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// turns the drawing into saved strokes in the background, one save after another
     private let inkSaver = InkSaver()
     var auto: UIColor = PageTheme.inkOnDark
-    private var setup: ToolSetup?
+    var setup: ToolSetup?
     var reading = false
     private var fingerDraws = false
     private var loading = false
@@ -245,10 +245,24 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     var onTitle: ((String) -> Void)?
     private var highlightSignature: Int?
     private var previewRound = 0
-    private var lastStrokeAt = Date.distantPast
+    var lastStrokeAt = Date.distantPast
+    // writing with a pen (see PenInk.swift)
+    var liveInk: LiveInkLayer?
+    /// finished lines still shown until PencilKit has drawn them
+    var fadingInk: [LiveInkLayer] = []
+    private lazy var penInk: PenRecognizer = {
+        let g = PenRecognizer()
+        g.delegate = self
+        g.zoom = { [weak self] in self?.canvas.zoomScale ?? 1 }
+        g.onBegin = { [weak self] in self?.penBegan() }
+        g.onMove = { [weak self] pts, soon in self?.penMoved(pts, soon: soon) }
+        g.onEnd = { [weak self] pts in self?.penEnded(pts) }
+        g.onCancel = { [weak self] in self?.penCancelled() }
+        return g
+    }()
     private var rotatingRuler = false
     private var shapeStart: CGPoint?
-    private var scrollBeforeShapes: (types: [NSNumber], touches: Int)?
+    private var scrollBeforeShapes: [NSNumber]?
     private var shapePreview: CAShapeLayer?
 
     // text boxes: tap one with a finger to type in it (Home has the formatting)
@@ -321,6 +335,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         canvas.addGestureRecognizer(wheelPress)
         canvas.addGestureRecognizer(touchWatch)
         canvas.addGestureRecognizer(hlPreview)
+        canvas.addGestureRecognizer(penInk)
+        penInk.isEnabled = false
         canvas.addGestureRecognizer(titleTap)
         canvas.addGestureRecognizer(pictureTap)
         canvas.addGestureRecognizer(shapePan)
@@ -388,6 +404,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard pageId != self.pageId else { return }
         endTextEdit()
         deselectInk()
+        dropFadingInk()
         // the page you leave is saved now, completely
         saveNow(wait: true)
         self.pageId = pageId
@@ -798,7 +815,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     /// Starting to write on the page closes the title box.
-    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) { beganWriting() }
+
+    func beganWriting() {
         if titleEditing { state?.titleDoneRequest += 1 }
         if selectedPicture != nil { deselectPicture() }
         deselectBlock()
@@ -867,6 +886,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func apply(_ s: ToolSetup) {
         guard s != setup else { return }
         setup = s
+        penInk.width = CGFloat(s.pen.width)
         switch s.tool {
         case .ink, .shape:
             // highlighters are drawn by the highlight layer; PencilKit keeps them almost invisible
@@ -899,7 +919,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         guard on != fingerDraws else { return }
         fingerDraws = on
         updateTouchTypes()
-        if setup?.tool == .shape || setup?.tool == .lasso { canvas.panGestureRecognizer.minimumNumberOfTouches = on ? 2 : 1 }
+        if scrollBeforeShapes != nil { canvas.panGestureRecognizer.minimumNumberOfTouches = on ? 2 : 1 }
     }
 
     func setReading(_ on: Bool) {
@@ -912,21 +932,26 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func updateGestures() {
         let shapeMode = setup?.tool == .shape
         let lassoMode = setup?.tool == .lasso
-        let draws = !reading && !shapeMode && !lassoMode && setup?.tool != .type
+        // pens are written by the app itself; PencilKit does the highlighters and the eraser
+        let writes: Bool = { if case .ink? = setup?.tool { return !reading && setup?.pen.highlighter == false }; return false }()
+        if !writes { penInk.cancel() }
+        if penInk.isEnabled != writes { penInk.isEnabled = writes }
+        let draws = !reading && !shapeMode && !lassoMode && !writes && setup?.tool != .type
         if canvas.drawingGestureRecognizer.isEnabled != draws { canvas.drawingGestureRecognizer.isEnabled = draws }
         let shapes = !reading && shapeMode
         if shapePan.isEnabled != shapes { shapePan.isEnabled = shapes }
         let lassos = !reading && lassoMode
         if lassoPan.isEnabled != lassos { lassoPan.isEnabled = lassos }
-        // while drawing shapes or a loop the pen never scrolls, and with finger drawing on, scrolling takes two fingers
+        // while writing, drawing shapes or a loop the pen never scrolls, and with finger drawing on, scrolling takes two fingers
         let pan = canvas.panGestureRecognizer
-        if shapes || lassos {
-            if scrollBeforeShapes == nil { scrollBeforeShapes = (pan.allowedTouchTypes, pan.minimumNumberOfTouches) }
+        if shapes || lassos || writes {
+            if scrollBeforeShapes == nil { scrollBeforeShapes = pan.allowedTouchTypes }
             pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             pan.minimumNumberOfTouches = fingerDraws ? 2 : 1
         } else if let saved = scrollBeforeShapes {
-            pan.allowedTouchTypes = saved.types
-            pan.minimumNumberOfTouches = saved.touches
+            pan.allowedTouchTypes = saved
+            // finger drawing may have been switched meanwhile
+            pan.minimumNumberOfTouches = draws && fingerDraws ? 2 : 1
             scrollBeforeShapes = nil
         }
         if wheelPress.isEnabled == reading { wheelPress.isEnabled = !reading }
@@ -941,6 +966,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         shapePan.allowedTouchTypes = types
         lassoPan.allowedTouchTypes = types
         hlPreview.allowedTouchTypes = types
+        penInk.allowedTouchTypes = types
         // with Type, holding a finger (or the pen) on the page brings Paste
         let both = [NSNumber(value: UITouch.TouchType.pencil.rawValue), NSNumber(value: UITouch.TouchType.direct.rawValue)]
         wheelPress.allowedTouchTypes = setup?.tool == .type ? both : types
@@ -949,7 +975,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func isRulerGesture(_ g: UIGestureRecognizer) -> Bool { g === rulerPan || g === rulerTurn }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        if g === touchWatch || other === touchWatch { return true }
+        if g === touchWatch || other === touchWatch || g === penInk || other === penInk { return true }
         if g === wheelPress || other === wheelPress || g === hlPreview || other === hlPreview || g === titleTap || other === titleTap { return true }
         if g === pictureTap || other === pictureTap { return true }
         if g.view is TextBoxView { return true }
@@ -1032,9 +1058,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         lastStrokeCount = strokes.count
         refreshHighlights(strokes: strokes)
         if strokes.count > beforeCount { lastStrokeAt = Date() }
-        if Self.uiTest, strokes.count == beforeCount + 1, let new = strokes.last, let w = setup?.pen.width {
-            Perf.note("ink: tool \(w) drew size x100", ms: Double(medianWidth(new)) * 100)
-        }
         if strokes.count == beforeCount + 1, let stroke = strokes.last,
            afterNewStroke(stroke, before: before) {
             return // the drawing was replaced, which reports the change again
@@ -1043,7 +1066,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     }
 
     /// Straighten, snap to the ruler, scribble out or drop a stray dot. True when it replaced the drawing.
-    private func afterNewStroke(_ stroke: PKStroke, before: PKDrawing) -> Bool {
+    func afterNewStroke(_ stroke: PKStroke, before: PKDrawing) -> Bool {
         let pts = points(of: stroke)
         guard pts.count >= 2 else { return false }
 
@@ -1187,6 +1210,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             canvas.drawingGestureRecognizer.isEnabled = false
             shapePan.isEnabled = false
             lassoPan.isEnabled = false
+            penInk.cancel()
+            penInk.isEnabled = false
             clearPreview()
             clearLasso()
             paper.clearHighlightPreview()
@@ -1401,6 +1426,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         // the text box is a scroll view too: only the page counts here
         guard scrollView === canvas else { return }
+        dropFadingInk()
         paper.transform = CGAffineTransform(scaleX: canvas.zoomScale, y: canvas.zoomScale)
         layoutTitleField()
         layoutTextBox()
