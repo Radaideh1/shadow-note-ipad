@@ -76,6 +76,10 @@ final class SmokeTests: XCTestCase {
         // Shape: a line, then (tap Shape again) a rectangle of 4 lines
         let shapeTool = app.buttons["Shape"]
         shapeTool.tap()
+        shapeTool.tap()
+        let line = app.buttons["Line"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        line.tap() // (the app remembers the last shape, also from an earlier try)
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3))
             .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)))
         expectation(for: NSPredicate(format: "value == %@", "3 strokes"), evaluatedWith: canvas)

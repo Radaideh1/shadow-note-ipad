@@ -67,7 +67,7 @@ final class PenRecognizer: UIGestureRecognizer {
             if now.type != .pencil { cancel() }
             return
         }
-        guard let t = touches.first else { return }
+        guard let t = touches.first, !somethingIsOpen else { return }
         if t.type != .pencil, (event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 1) > 1 { return }
         tracked = t
         start = t.timestamp
@@ -76,6 +76,13 @@ final class PenRecognizer: UIGestureRecognizer {
         onBegin?()
         add(t)
         onMove?(pts, [])
+    }
+
+    /// A window over the page (pen sizes, page colour, an alert): the tap that closes it must not leave a dot.
+    private var somethingIsOpen: Bool {
+        guard let w = view?.window else { return true }
+        if w.rootViewController?.presentedViewController != nil { return true }
+        return w.subviews.contains { v in v.subviews.contains { String(describing: type(of: $0)).contains("Popover") } }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
