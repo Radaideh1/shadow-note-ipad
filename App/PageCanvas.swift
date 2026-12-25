@@ -970,6 +970,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         lastStrokeCount = strokes.count
         refreshHighlights(strokes: strokes)
         if strokes.count > beforeCount { lastStrokeAt = Date() }
+        if Self.uiTest, strokes.count == beforeCount + 1, let new = strokes.last, let w = setup?.pen.width {
+            Perf.note("ink: tool \(w) drew size x100", ms: Double(medianWidth(new)) * 100)
+        }
         if strokes.count == beforeCount + 1, let stroke = strokes.last,
            afterNewStroke(stroke, before: before) {
             return // the drawing was replaced, which reports the change again

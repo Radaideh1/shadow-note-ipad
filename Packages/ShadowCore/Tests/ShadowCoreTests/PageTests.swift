@@ -134,6 +134,40 @@ final class InkTests: XCTestCase {
         XCTAssertEqual(again, out[0])
     }
 
+    /// How thick PencilKit really draws a stroke with points of a given size (printed: "PROBE").
+    func testHowThickPencilKitDraws() throws {
+        let types: [(String, PKInk.InkType)] = [("pen", .pen), ("monoline", .monoline), ("marker", .marker)]
+        let sizes: [CGFloat] = [0.5, 0.8, 1, 1.5, 2, 3, 5, 8, 12]
+        for (name, type) in types {
+            print("PROBE \(name) tool widths \(type.validWidthRange) default \(type.defaultWidth)")
+            for count in [2, 20] {
+                var line: [String] = []
+                for size in sizes {
+                    let pts = (0..<count).map { i in
+                        PKStrokePoint(location: CGPoint(x: 10 + 100 * Double(i) / Double(count - 1), y: 50), timeOffset: Double(i) * 0.01,
+                                      size: CGSize(width: size, height: size), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+                    }
+                    let s = PKStroke(ink: PKInk(type, color: InkConvert.color(hex: "#000000")!), path: PKStrokePath(controlPoints: pts, creationDate: Date()))
+                    let img = PKDrawing(strokes: [s]).image(from: CGRect(x: 0, y: 0, width: 120, height: 100), scale: 4)
+                    #if canImport(UIKit)
+                    let made = img.cgImage
+                    #else
+                    let made = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                    #endif
+                    guard let cg = made, let ctx = CGContext(data: nil, width: 120, height: 400, bitsPerComponent: 8, bytesPerRow: 480,
+                                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { line.append("?"); continue }
+                    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 120, height: 400))
+                    let px = ctx.data!.bindMemory(to: UInt8.self, capacity: 480 * 400)
+                    var sum = 0.0, top = 0
+                    for y in 0..<400 { let v = Int(px[y * 480 + 60 * 4 + 3]); sum += Double(v) / 255; top = max(top, v) }
+                    line.append("\(size)=\((sum / 4 * 100).rounded() / 100)(\(top))")
+                }
+                print("PROBE \(name) \(count) points: " + line.joined(separator: "  "))
+            }
+        }
+    }
+
     func testAnErasedPartIsNotSaved() {
         var pts: [PKStrokePoint] = []
         for i in 0..<40 {

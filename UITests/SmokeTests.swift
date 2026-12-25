@@ -506,6 +506,35 @@ final class SmokeTests: XCTestCase {
         waitForExpectations(timeout: 5)
     }
 
+    /// Every size of a pen writes at its own thickness (printed as "TEST METER sizes"; the picture shows them).
+    func testPenSizes() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
+        let page = app.staticTexts["Test page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        page.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        sleep(2)
+        app.buttons["Draw"].tap()
+        app.buttons["Finger draws"].tap()
+        Self.resetMeters(app)
+        let pen = app.buttons["Pen 3"]
+        pen.tap()
+        for i in 0..<5 {
+            pen.tap()
+            let size = app.buttons["Size \(i + 1)"]
+            XCTAssertTrue(size.waitForExistence(timeout: 5))
+            size.tap()
+            Self.closePopover(app)
+            let y = 0.4 + Double(i) * 0.07
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y))
+                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: y + 0.03)))
+        }
+        Self.meters(app, "sizes")
+        Self.shot(app, "pen-sizes")
+    }
+
     /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.
     func testPDFIsFastAndRemembersPages() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
