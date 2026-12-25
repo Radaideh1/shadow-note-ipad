@@ -531,11 +531,11 @@ final class SmokeTests: XCTestCase {
             Self.closePopover(app)
             // written by hand on the left, the same size as a shape on the right
             let y = 0.4 + Double(i) * 0.07
-            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: y))
-                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: y + 0.03)))
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: y))
+                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y + 0.03)))
             shape.tap()
-            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: y))
-                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: y + 0.03)))
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.33, dy: y))
+                .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y + 0.03)))
             pen.tap()
         }
         Self.meters(app, "sizes")
@@ -607,6 +607,7 @@ final class SmokeTests: XCTestCase {
         at(0.45, 0.55).tap()
         let duplicate = app.buttons["Duplicate"]
         XCTAssertTrue(duplicate.waitForExistence(timeout: 5), "a tap with the lasso chooses the stroke")
+        sleep(1)
         Self.shot(app, "lasso-chosen")
         duplicate.tap()
         value("\(start + 2) strokes")
@@ -641,9 +642,11 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(box.waitForExistence(timeout: 5), "a tap on an empty place starts typing there")
         box.typeText("Hello")
         Self.shot(app, "type-cursor")
-        at(0.75, 0.35).tap()
+        // (the page moved up for the keyboard, so the box is higher now)
+        at(0.75, 0.25).tap()
+        _ = box.waitForNonExistence(timeout: 5)
         XCTAssertFalse(box.exists, "a tap outside finishes the text")
-        at(0.75, 0.35).press(forDuration: 1.6)
+        at(0.75, 0.25).press(forDuration: 1.6)
         XCTAssertTrue(paste().waitForExistence(timeout: 5), "holding the page offers Paste")
         Self.shot(app, "type-paste")
         paste().tap()
