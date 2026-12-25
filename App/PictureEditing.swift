@@ -11,7 +11,7 @@ private extension UIColor {
 /// The frame around a chosen picture or template: drag inside to move it, a corner to make it bigger or smaller,
 /// the round handle on top to turn it, two fingers to do both; buttons above it to turn, lock or delete it.
 final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
-    enum Action {
+    enum Action: Equatable {
         case rotateLeft, rotateRight, straighten, lock, unlock, delete, done, edit, open
         case cut, copy, paste, duplicate
         /// a colour (`#rrggbb` or `auto`), a thickness (its place in `PenSizes`)
