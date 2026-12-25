@@ -646,10 +646,17 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(box.waitForExistence(timeout: 5), "a tap on an empty place starts typing there")
         box.typeText("Hello")
         Self.shot(app, "type-cursor")
-        // (the page moved up for the keyboard, so the box is higher now)
+        // a tap somewhere else keeps the text and moves the cursor there (the page moved up for the keyboard)
+        func boxSays(_ text: String, _ why: String) {
+            let e = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: box)
+            XCTAssertEqual(XCTWaiter().wait(for: [e], timeout: 10), .completed, "\(why); it says: \(String(describing: box.value))")
+        }
+        boxSays("Hello", "the words are in the box")
+        let first = box.frame
         at(0.75, 0.25).tap()
-        _ = box.waitForNonExistence(timeout: 5)
-        XCTAssertFalse(box.exists, "a tap outside finishes the text")
+        boxSays("", "a tap somewhere else starts a new, empty text there")
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: first.minX + 20, dy: first.midY)).tap()
+        boxSays("Hello", "the first text was kept, and a tap on it edits it again")
         at(0.75, 0.25).press(forDuration: 1.6)
         XCTAssertTrue(paste().waitForExistence(timeout: 5), "holding the page offers Paste")
         Self.shot(app, "type-paste")
