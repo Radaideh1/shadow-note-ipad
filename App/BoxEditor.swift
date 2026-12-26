@@ -517,8 +517,10 @@ final class BoxEditor: UIView, UITextViewDelegate {
         onCaret?()
     }
 
-    func undo() { guard let s = past.popLast() else { return }; future.append(now); restore(s) }
-    func redo() { guard let s = future.popLast() else { return }; past.append(now); restore(s) }
+    /// nothing of its own to undo (true) or redo (false): the page's steps, as after a picture was moved into this box
+    var onPageStep: ((Bool) -> Void)?
+    func undo() { guard let s = past.popLast() else { onPageStep?(true); return }; future.append(now); restore(s) }
+    func redo() { guard let s = future.popLast() else { onPageStep?(false); return }; past.append(now); restore(s) }
 
     // MARK: changing the text
 

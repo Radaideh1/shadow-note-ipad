@@ -1782,6 +1782,11 @@ extension PageCanvasHost {
         b.onScroll = { [weak self] in self?.scrollOverText($0) }
         b.painting = { [weak self] in self?.editor?.painting == true }
         b.onPainted = { [weak self] in self?.editor?.painting = false }
+        b.onPageStep = { [weak self] back in
+            guard let self else { return }
+            self.endTextEdit()
+            if back { self.canvas.undoManager?.undo() } else { self.canvas.undoManager?.redo() }
+        }
         b.onPasteElse = { [weak self] in self?.pasteAnything(at: nil) }
 
         textBox = b
