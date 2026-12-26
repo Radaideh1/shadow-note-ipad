@@ -766,12 +766,16 @@ final class SmokeTests: XCTestCase {
         app.buttons["Type"].tap()
         func at(_ x: Double, _ y: Double) -> XCUICoordinate { canvas.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)) }
         // the words above it, then the picture: it stands at the right of its box
-        at(400, 145).tap()
+        at(400, 165).tap()
         let box = app.textViews["textBox"]
         XCTAssertTrue(box.waitForExistence(timeout: 5))
         let f = box.frame
+        Self.shot(app, "picture-editing")
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.maxX - 60, dy: f.minY + f.height / 2)).tap()
         let out = app.buttons["Out of the text"]
+        sleep(1)
+        Self.shot(app, "picture-tapped")
+        print("t = box \(f) then \(box.exists ? "\(box.frame)" : "none")")
         XCTAssertTrue(out.waitForExistence(timeout: 5), "a tap selects the picture")
         Self.shot(app, "picture-selected")
         app.buttons["Middle"].tap()
@@ -801,6 +805,7 @@ final class SmokeTests: XCTestCase {
         if !page.waitForExistence(timeout: 8) {
             page = titles.firstMatch
             wrong = page.exists ? page.label : "no result"
+            print("t = \(wrong ?? "")")
         }
         app.staticTexts["White table page"].firstMatch.tap()
         let canvas = app.otherElements["pageCanvas"]

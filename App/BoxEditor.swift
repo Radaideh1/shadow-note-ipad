@@ -218,7 +218,19 @@ final class BoxEditor: UIView, UITextViewDelegate {
         if words.textStorage.length > 0, !words.textStorage.string.hasSuffix("\n") { a = TextEdit.plain(words.textStorage.attributes(at: words.textStorage.length - 1, effectiveRange: nil)) }
         words.selectedRange = NSRange(location: words.textStorage.length, length: 0)
         words.typingAttributes = RichText.styled(a, light: light)
+        tailHere = false
+        keepTail()
     }
+
+    /// The look of an empty last line, which has no letter to carry it: kept while the cursor is somewhere else.
+    private var tail: [NSAttributedString.Key: Any] = [:]
+    private var tailHere = false
+    private var hasTail: Bool { words.textStorage.length == 0 || words.textStorage.string.hasSuffix("\n") }
+    private func keepTail() {
+        tailHere = hasTail && words.selectedRange == NSRange(location: words.textStorage.length, length: 0)
+        if tailHere { tail = words.typingAttributes }
+    }
+    private var lastLine: [NSAttributedString.Key: Any] { hasTail && !tailHere && !tail.isEmpty ? tail : words.typingAttributes }
 
     /// Write what was typed back into its place.
     private func commit() {
@@ -227,14 +239,14 @@ final class BoxEditor: UIView, UITextViewDelegate {
         let s = words.textStorage
         if let c = spot.cell {
             guard case .table(var t) = parts[spot.part] else { return }
-            t.setHTML(RichText.html(from: s, typing: words.typingAttributes, keepEmpty: true, cell: true), at: c)
+            t.setHTML(RichText.html(from: s, typing: lastLine, keepEmpty: true, cell: true), at: c)
             parts[spot.part] = .table(t)
         } else {
             busy = true
             RichText.stamp(s)
             busy = false
             let only = parts.count == 1
-            parts[spot.part] = .text(RichText.html(from: s, typing: words.typingAttributes, keepEmpty: !only))
+            parts[spot.part] = .text(RichText.html(from: s, typing: lastLine, keepEmpty: !only))
         }
     }
 
@@ -507,6 +519,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         words.typingAttributes = s.typing
         spotChanged = s.spotChanged
         busy = false
+        keepTail()
         changed = true
         typedAt = .distantPast
         frozen = [:]
@@ -543,6 +556,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
     private func touched() {
         changed = true
         spotChanged = true
+        keepTail()
         relayout()
         showPicked()
         onCaret?()
@@ -577,6 +591,9 @@ final class BoxEditor: UIView, UITextViewDelegate {
         }
         let t = words.typingAttributes, p = TextEdit.plain(t)
         if p.count != t.count { words.typingAttributes = RichText.styled(p, light: light) }
+        // back on the empty last line
+        if !tailHere, hasTail, !tail.isEmpty, sel == NSRange(location: s.length, length: 0) { words.typingAttributes = tail }
+        keepTail()
         if sel.length > 0, cells != nil { cells = nil; layoutTools() }
         if painting?() == true { waitToPaint() }
         showPicked()
@@ -1104,6 +1121,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         guard let i = find() else { return }
         cells = nil
         words.selectedRange = NSRange(location: i, length: 1)
+        keepTail()
         showPicked()
         layoutTools()
         onState?()
