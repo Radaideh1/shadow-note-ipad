@@ -767,6 +767,9 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         sleep(2)
         Self.shot(app, "table-white")
+        app.staticTexts["Table PDF"].firstMatch.tap()
+        sleep(4)
+        Self.shot(app, "table-pdf")
         page.tap()
         sleep(2)
         Self.shot(app, "table-dark")
@@ -815,8 +818,8 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(below.waitForExistence(timeout: 5), "a new table opens the Table tab")
         box.typeText("a\tb\tc\td\te\tf\tg")
         sleep(1)
-        XCTAssertEqual(box.value as? String, "g", "Tab after the last cell makes a row")
         Self.shot(app, "table-new")
+        XCTAssertEqual(box.value as? String, "g", "Tab after the last cell makes a row")
         XCTAssertNil(wrong, "text checks")
     }
 

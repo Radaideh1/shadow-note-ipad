@@ -92,6 +92,21 @@ final class LibraryModel {
                 t.raw["blocks"] = .array([.object(["id": "t1", "x": 64, "y": 130, "w": 560, "html": .string(TextSelfCheck.page)])])
                 try? lib.saveLocal(t)
             }
+            // the same box as it is exported: on white paper, in a PDF
+            let view = BoxContentView()
+            view.show(BoxLayout(HTML.parts(TextSelfCheck.page), width: 460, look: BoxLook(light: true, white: true)))
+            let made = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
+                ctx.beginPage()
+                ctx.cgContext.translateBy(x: 60, y: 60)
+                view.drawVector(in: ctx.cgContext)
+            }
+            if let info = try? PDFInfo.read(made) {
+                let id = Library.newFileId()
+                if (try? lib.store.saveFile(FileMeta(id: id, name: "Table PDF.pdf", type: "application/pdf", size: made.count), bytes: made)) != nil {
+                    lib.addSavedFile(id)
+                    _ = try? lib.addPDFPage(under: textSec.id, name: "Table PDF", fileId: id, pages: info.pages)
+                }
+            }
         }
         if ProcessInfo.processInfo.arguments.contains("-uitest-chat") { UIPasteboard.general.string = TextSelfCheck.chat }
 

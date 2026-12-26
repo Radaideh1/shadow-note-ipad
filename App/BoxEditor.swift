@@ -42,13 +42,13 @@ final class TextBoxView: UITextView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        let list = [UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(tabKey(_:))),
-                    UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(tabKey(_:)))]
-        for k in list { k.wantsPriorityOverSystemBehavior = true }
-        return (super.keyCommands ?? []) + list
+        // Tab alone comes as a letter, in its turn between the others (a key command would overtake them)
+        let back = UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(tabBack))
+        back.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [back]
     }
 
-    @objc private func tabKey(_ k: UIKeyCommand) { owner?.tab(back: k.modifierFlags.contains(.shift)) }
+    @objc private func tabBack() { owner?.tab(back: true) }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if markedTextRange == nil, let k = presses.first?.key, owner?.key(k) == true { return }
