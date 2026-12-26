@@ -746,6 +746,119 @@ final class SmokeTests: XCTestCase {
         value("\(start + 2) strokes")
     }
 
+    /// Tables and formulas: shown on dark and white pages, typed in, the Table tab, undo, a new table.
+    func testTables() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
+        let section = app.staticTexts["Text week"].firstMatch
+        XCTAssertTrue(section.waitForExistence(timeout: 20))
+        section.tap()
+        let titles = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'wrong: '"))
+        let page = app.staticTexts["Text checks passed"].firstMatch
+        if !page.waitForExistence(timeout: 8) { XCTFail("text checks: " + titles.allElementsBoundByIndex.map(\.label).joined(separator: " | ")); return }
+        app.staticTexts["White table page"].firstMatch.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        sleep(2)
+        Self.shot(app, "table-white")
+        page.tap()
+        sleep(2)
+        Self.shot(app, "table-dark")
+
+        app.buttons["Draw"].tap()
+        app.buttons["Type"].tap()
+        XCTAssertFalse(app.buttons["Table"].exists, "no Table tab outside a table")
+        // the box is 560 wide and starts at 64, 130 on the page: its table is in the lower half of it
+        func at(_ x: Double, _ y: Double) -> XCUICoordinate { canvas.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)) }
+        at(120, 180).tap()
+        let box = app.textViews["textBox"]
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        Self.keyboardReady(app)
+        Self.shot(app, "table-editing")
+        let frame = box.frame
+        // a cell right under the text
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.minX + frame.width * 0.12, dy: frame.maxY + 28)).tap()
+        let tab = app.buttons["Table"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 5), "the Table tab is there with the cursor in a table")
+        tab.tap()
+        let below = app.buttons["Row below"]
+        XCTAssertTrue(below.waitForExistence(timeout: 5))
+        below.tap()
+        box.typeText("new")
+        app.buttons["Select"].tap()
+        app.buttons["Row"].firstMatch.tap()
+        sleep(1)
+        Self.shot(app, "table-row-chosen")
+        app.buttons["Merge"].tap()
+        sleep(1)
+        Self.shot(app, "table-merged")
+        app.buttons["Undo"].firstMatch.tap()
+        app.buttons["Shading"].tap()
+        app.buttons["Shade 3 strong"].tap()
+        sleep(1)
+        Self.shot(app, "table-shaded")
+
+        // a new table on an empty place: the ribbon goes to its tab, Tab walks through it
+        at(700, 60).tap()
+        XCTAssertFalse(app.buttons["Row below"].waitForExistence(timeout: 3), "the Table tab goes away again")
+        app.buttons["Insert"].tap()
+        app.buttons["Table"].firstMatch.tap()
+        let grid = app.buttons["3 by 2"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        grid.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(below.waitForExistence(timeout: 5), "a new table opens the Table tab")
+        box.typeText("a\tb\tc\td\te\tf\tg")
+        sleep(1)
+        XCTAssertEqual(box.value as? String, "g", "Tab after the last cell makes a row")
+        Self.shot(app, "table-new")
+    }
+
+    /// An answer from ChatGPT pasted on the page, and the equation window.
+    func testFormulas() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-uitest-chat"]
+        app.launch()
+        _ = app.wait(for: .runningForeground, timeout: 90)
+        sleep(4)
+        let page = app.staticTexts["Test page"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        page.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        sleep(2)
+        app.buttons["Draw"].tap()
+        app.buttons["Type"].tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.62)).press(forDuration: 1.6)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste' AND (elementType == %d OR elementType == %d)",
+                                                                        XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        let box = app.textViews["textBox"]
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        sleep(3)
+        Self.shot(app, "chat-pasted")
+
+        app.buttons["Insert"].tap()
+        app.buttons["Equation"].tap()
+        let latex = app.textViews["latexField"]
+        XCTAssertTrue(latex.waitForExistence(timeout: 5))
+        sleep(3)
+        latex.typeText("x=")
+        app.buttons["\\frac{}{}"].firstMatch.tap()
+        latex.typeText("a+b")
+        Self.shot(app, "equation-window")
+        XCTAssertEqual(latex.value as? String, "x=\\frac{a+b}{}")
+        app.buttons["Done"].firstMatch.tap()
+        sleep(2)
+        // LaTeX typed by hand turns into the formula when it is closed
+        box.typeText(" \\(y^2\\) # ")
+        sleep(1)
+        XCTAssertFalse((box.value as? String ?? "").contains("y^2"), "typed LaTeX becomes a formula")
+        app.buttons["Home"].tap()
+        Self.shot(app, "equation-in-text")
+    }
+
     /// A 40-page PDF: opens quickly, jumps to any page, and a page seen a moment ago comes back from memory.
     func testPDFIsFastAndRemembersPages() throws {
         XCUIDevice.shared.orientation = .landscapeLeft

@@ -602,6 +602,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
             }
             return false
         }
+        if text == "\t" { tab(back: false); return false }
         if text == "\n" { newLine(range, line: line, marker: mk, look: a, isList: isList); return false }
         step(typing: true)
         if text == " ", range.length == 0 {

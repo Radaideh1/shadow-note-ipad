@@ -83,6 +83,18 @@ final class LibraryModel {
             try? lib.saveLocal(b)
         }
 
+        // tables and formulas, on a dark and on a white page; the first one's title says how the text checks went
+        if let textSec = try? lib.add(.section, under: book.id, title: "Text week") {
+            let result = TextSelfCheck.run()
+            for (title, bg) in [(result.isEmpty ? "Text checks passed" : result, JSON.null), ("White table page", "#ffffff")] {
+                guard let p = try? lib.add(.page, under: textSec.id, title: title), var t = lib.doc(p.id) else { continue }
+                t.raw["paper"] = .object(["rule": "none", "color": "blue", "a4": false, "orient": "p", "margin": true, "bg": bg])
+                t.raw["blocks"] = .array([.object(["id": "t1", "x": 64, "y": 130, "w": 560, "html": .string(TextSelfCheck.page)])])
+                try? lib.saveLocal(t)
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-uitest-chat") { UIPasteboard.general.string = TextSelfCheck.chat }
+
         // a 40-page PDF with big page numbers and busy content, like lecture slides
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
             for n in 1...40 {

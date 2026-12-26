@@ -75,6 +75,7 @@ jobs:
           - testBusyPageStaysSmooth testTemplates
           - testLassoTypeAndPaste testPenSizes testSpaceLook
           - testLooksA testLooksB testLooksC
+          - testTables testFormulas
     runs-on: macos-15-intel
     timeout-minutes: 100
     steps:

@@ -26,3 +26,28 @@ jobs:
             -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing > build.log 2>&1 || code=$?
           grep -E "error:|warning: (var|unused|unre)|BUILD|TEST BUILD" build.log | sort -u | head -80
           exit ${code:-0}
+
+  # the tests of tables and formulas on the screen, each on its own machine
+  screen:
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [testTables, testFormulas, testLassoTypeAndPaste]
+    name: screen ${{ matrix.test }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Run it in the iPad simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if 'iPad' in x['name']))")
+          xcrun simctl boot "$UDID" || true
+          xcodebuild build-for-testing -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { grep "error:" build.log | sort -u; exit 1; }
+          xcrun simctl bootstatus "$UDID" -b | tail -n 1
+          sleep 30
+          set -o pipefail
+          xcodebuild test-without-building -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" -derivedDataPath build-sim \
+            -only-testing:ShadowNoteUITests/SmokeTests/${{ matrix.test }} 2>&1 | grep -E "error|Test Case|Executed|SHOT\|" | cut -c1-3000000
