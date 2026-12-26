@@ -851,10 +851,11 @@ final class SmokeTests: XCTestCase {
         drag(row("Test page"), to: row("Busy week"))
         XCTAssertGreaterThan(row("Test page").frame.minY, row("Busy week").frame.minY, "the page is in the other section")
         // a book into a group
-        let x = row("Chemistry").frame.minX
+        let words = app.staticTexts["Chemistry"].firstMatch, x = words.frame.minX // (the row itself keeps its edge)
         drag(row("Chemistry"), to: row("Exams"))
         Self.shot(app, "lists-group")
-        XCTAssertGreaterThan(row("Chemistry").frame.minX, x + 8, "the book is in the group")
+        XCTAssertGreaterThan(words.frame.minX, x + 8, "the book is in the group")
+        XCTAssertFalse(app.staticTexts["Empty group. Drag a book onto it."].exists)
         XCTAssertLessThan(row("Chemistry").frame.minY, row("Physics").frame.minY)
         // a bag above another one
         drag(row("Second bag"), to: row("Test bag"), part: 0, beyond: -8)
@@ -870,7 +871,8 @@ final class SmokeTests: XCTestCase {
         sleep(4)
         // a book into another bag
         drag(row("Physics"), to: row("Second bag"))
-        XCTAssertFalse(row("Physics").exists && row("Chemistry").exists, "the book left this bag")
+        XCTAssertTrue(row("Chemistry").exists)
+        XCTAssertFalse(row("Physics").exists, "the book left this bag")
         // holding still brings the menu, as before
         row("Busy week").press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["Rename"].waitForExistence(timeout: 5), "the menu is still there")
