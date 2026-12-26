@@ -823,31 +823,6 @@ final class SmokeTests: XCTestCase {
         XCTAssertNil(wrong, "text checks")
     }
 
-    func testDragTrace() throws { // TRACE-TEST
-        continueAfterFailure = true
-        XCUIDevice.shared.orientation = .landscapeLeft
-        let app = XCUIApplication()
-        app.launchArguments = ["-uitest", "-uitest-tree"]
-        app.launch()
-        _ = app.wait(for: .runningForeground, timeout: 90)
-        sleep(4)
-        let a = app.staticTexts["Test PDF"].firstMatch, b = app.staticTexts["Test page"].firstMatch, c = app.staticTexts["Chemistry"].firstMatch
-        XCTAssertTrue(a.waitForExistence(timeout: 20))
-        func tell(_ n: String) {
-            sleep(1)
-            let t = app.descendants(matching: .any)["dragTrace"].firstMatch
-            XCTFail("TRACE \(n) y \(a.frame.minY) \(b.frame.minY): " + (t.exists ? t.label : "no trace"))
-            Self.shot(app, "trace-" + n)
-        }
-        tell("start")
-        a.press(forDuration: 1, thenDragTo: b)
-        tell("page")
-        c.press(forDuration: 1, thenDragTo: app.staticTexts["Exams"].firstMatch)
-        tell("book")
-        c.press(forDuration: 1.2)
-        tell("still")
-    } // TRACE-END
-
     /// Hold a page, section, book or bag and drag it to another place.
     func testDragInLists() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -885,6 +860,14 @@ final class SmokeTests: XCTestCase {
         drag(row("Second bag"), to: row("Test bag"), part: 0, beyond: -8)
         Self.shot(app, "lists-bag")
         XCTAssertLessThan(row("Second bag").frame.minY, row("Test bag").frame.minY, "the bag moved up")
+        // the same with the iPad upright
+        XCUIDevice.shared.orientation = .portrait
+        sleep(4)
+        drag(row("Second bag"), to: row("Test bag"), part: 1, beyond: 8)
+        XCTAssertGreaterThan(row("Second bag").frame.minY, row("Test bag").frame.minY, "the bag moved down again")
+        Self.shot(app, "lists-upright")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(4)
         // a book into another bag
         drag(row("Physics"), to: row("Second bag"))
         XCTAssertFalse(row("Physics").exists && row("Chemistry").exists, "the book left this bag")

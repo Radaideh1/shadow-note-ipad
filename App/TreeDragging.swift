@@ -11,13 +11,6 @@ final class TreeDrag {
     private(set) var held: String?
     private(set) var point = CGPoint.zero
     private(set) var drop: TreeDrop?
-    var trace = "" // TRACE
-    func note(_ t: String) { if ProcessInfo.processInfo.arguments.contains("-uitest-tree") { trace += t + "; " } } // TRACE
-    func state(_ p: CGPoint) -> String { // TRACE
-        let ls = scrolls.allObjects.map { "\($0.window != nil) \($0.convert($0.bounds, to: nil).integral)" }.joined(separator: " , ") // TRACE
-        let rs = rows.values.prefix(4).map { "\($0.frame.integral)" }.joined(separator: " , ") // TRACE
-        return "at \(p) row \(row(at: p)?.id ?? "-") rows \(rows.count) [\(rs)] lists [\(ls)]" // TRACE
-    } // TRACE
     /// the row whose menu is open
     var menu: String?
 
@@ -63,7 +56,6 @@ final class TreeDrag {
     /// The press was long enough. False: there is nothing to lift here.
     func lift(at p: CGPoint) -> Bool {
         guard held == nil, let r = row(at: p), !r.isEnd, p.x < r.frame.maxX - r.button else { return false }
-        note("lifted") // TRACE
         start = p
         point = p
         moved = false
@@ -86,7 +78,6 @@ final class TreeDrag {
         if moved { look() }
         let to = drop, r = rows[over]
         let stayed = !moved
-        note("let go cancelled \(cancelled) moved \(moved) at \(point) over \(over) to \(String(describing: to))") // TRACE
         waiting?.cancel()
         roll?.cancel()
         roll = nil
@@ -270,7 +261,6 @@ struct DragLayer: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .overlay(alignment: .bottomTrailing) { if !ui.drag.trace.isEmpty { Text(verbatim: "t").font(.system(size: 6)).accessibilityLabel(ui.drag.trace).accessibilityIdentifier("dragTrace") } } // TRACE
     }
 }
 
@@ -357,15 +347,16 @@ private final class ListHoldView: UIView, UIGestureRecognizerDelegate {
         while let u = v, !(u is UIScrollView) { v = u.superview }
         guard let s = v as? UIScrollView else { return }
         scroll = s
-        drag.note("hung") // TRACE
         s.addGestureRecognizer(press)
         s.addGestureRecognizer(second)
         drag.add(s)
     }
 
+    /// Where it is in the window. (Without naming the window it is given as if the iPad stood upright.)
+    private func place(_ g: UIGestureRecognizer) -> CGPoint { g.location(in: window) }
+
     @objc private func pressed(_ g: UILongPressGestureRecognizer) {
-        let p = g.location(in: nil)
-        if g.state != .changed { drag.note("state \(g.state.rawValue) " + drag.state(p)) } // TRACE
+        let p = place(g)
         switch g.state {
         case .began:
             guard drag.lift(at: p) else { g.isEnabled = false; g.isEnabled = true; return }
@@ -381,7 +372,7 @@ private final class ListHoldView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func clicked(_ g: UITapGestureRecognizer) { drag.secondClick(at: g.location(in: nil)) }
+    @objc private func clicked(_ g: UITapGestureRecognizer) { drag.secondClick(at: place(g)) }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
