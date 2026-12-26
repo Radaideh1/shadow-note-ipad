@@ -13,6 +13,7 @@ func itemTint(_ item: Item, head: Bool = false) -> Color { item.color.flatMap(Co
 
 struct BagsColumn: View {
     @Environment(LibraryModel.self) private var model
+    @Environment(AppUI.self) private var ui
     let bagId: String
     let select: (String) -> Void
 
@@ -28,7 +29,7 @@ struct BagsColumn: View {
             PartLine()
             VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(spacing: 3) {
+                LazyVStack(spacing: 0) {
                     let bags = model.children(of: nil)
                     if bags.isEmpty { Tip("No bags yet. Press + Bag below, or connect to your server in Settings.") }
                     ForEach(bags) { bag in
@@ -45,12 +46,16 @@ struct BagsColumn: View {
                         .background(ChosenRow(on: on, radius: 11))
                         .contentShape(Rectangle())
                         .onTapGesture { select(bag.id) }
+                        .movable(bag, gap: 3, radius: 11) { if !on, model.item(ui.drag.id ?? "")?.type != .bag { select(bag.id) } }
                         .contextMenu { ItemMenu(item: bag) }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+                        .dropLine(bag.id)
                     }
+                    ListEnd(parent: nil)
                 }
                 .padding(6)
+                .rollsWhileDragging()
             }
             Divider().overlay(Theme.line)
             FooterButton(title: "Bag", label: "New bag") {
@@ -89,12 +94,14 @@ struct BooksColumn: View {
                 PartLine()
                 VStack(spacing: 0) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         let kids = model.children(of: bag.id)
                         if kids.isEmpty { Tip("This bag is empty. Press + Book below.") }
                         ForEach(kids) { k in BookTreeRow(item: k, depth: 0, bookId: bookId, open: open) }
+                        ListEnd(parent: bag.id)
                     }
                     .padding(6)
+                    .rollsWhileDragging()
                 }
                 Divider().overlay(Theme.line)
                 Menu {
@@ -120,20 +127,28 @@ struct BooksColumn: View {
 
 private struct BookTreeRow: View {
     @Environment(LibraryModel.self) private var model
+    @Environment(AppUI.self) private var ui
     let item: Item
     let depth: Int
     let bookId: String
     let open: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             row
             if item.type == .group && !item.collapsed {
                 let kids = model.children(of: item.id)
-                if kids.isEmpty { Tip("Empty group. Use ⋯ to add a book.").padding(.leading, CGFloat(depth + 1) * 16) }
+                if kids.isEmpty { Tip("Empty group. Drag a book onto it.").padding(.leading, CGFloat(depth + 1) * 16) }
                 ForEach(kids) { k in AnyView(BookTreeRow(item: k, depth: depth + 1, bookId: bookId, open: open)) }
             }
         }
+        .dropLine(item.id, indent: CGFloat(depth) * 16 + 4)
+    }
+
+    /// Something is held over this row for a moment: a closed group opens, a book shows its sections.
+    private func rest() {
+        guard let t = model.item(ui.drag.id ?? "")?.type else { return }
+        if item.type == .group { if t == .book { model.setCollapsed(item.id, false) } } else if (t == .section || t == .page), item.id != bookId { open(item.id) }
     }
 
     private var row: some View {
@@ -161,6 +176,7 @@ private struct BookTreeRow: View {
         .onTapGesture {
             if isBook { open(item.id) } else { withAnimation(.snappy) { model.setCollapsed(item.id, !item.collapsed) } }
         }
+        .movable(item, gap: 2, open: rest)
         .contextMenu { ItemMenu(item: item) }
     }
 }
@@ -209,16 +225,18 @@ struct SectionsColumn: View {
             SkinBanner(title: model.item(bookId)?.title ?? "")
             VStack(spacing: 0) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if let book = model.item(bookId), book.type == .book, !book.deleted {
                         let sections = model.children(of: book.id)
                         if sections.isEmpty { Tip("No sections yet. Press + Section below.") }
                         ForEach(sections) { s in SectionRows(section: s, pageId: pageId, open: open) }
+                        ListEnd(parent: book.id)
                     } else {
                         Tip("Choose a book to see its sections and pages here.")
                     }
                 }
                 .padding(6)
+                .rollsWhileDragging()
             }
             if Skin.now?.footBelow == false { SkinFoot(room: room).padding(Skin.gap) }
             Divider().overlay(Theme.line)
@@ -240,6 +258,7 @@ struct SectionsColumn: View {
 
 private struct SectionRows: View {
     @Environment(LibraryModel.self) private var model
+    @Environment(AppUI.self) private var ui
     let section: Item
     let pageId: String
     let open: (String) -> Void
@@ -247,7 +266,7 @@ private struct SectionRows: View {
     var body: some View {
         let pages = model.children(of: section.id)
         let color = itemTint(section)
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .bold))
@@ -267,6 +286,9 @@ private struct SectionRows: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
             .onTapGesture { withAnimation(.snappy) { model.setCollapsed(section.id, !section.collapsed) } }
+            .movable(section, gap: 1, radius: 9) {
+                if model.item(ui.drag.id ?? "")?.type == .page { model.setCollapsed(section.id, false) }
+            }
             .contextMenu { ItemMenu(item: section) }
 
             if !section.collapsed {
@@ -291,10 +313,13 @@ private struct SectionRows: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { open(p.id) }
+                    .movable(p, gap: 1, radius: 9)
                     .contextMenu { ItemMenu(item: p) }
+                    .dropLine(p.id, indent: 30)
                 }
             }
         }
+        .dropLine(section.id)
     }
 
     private func subtitle(_ p: Item) -> String {

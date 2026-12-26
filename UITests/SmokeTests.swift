@@ -823,6 +823,52 @@ final class SmokeTests: XCTestCase {
         XCTAssertNil(wrong, "text checks")
     }
 
+    /// Hold a page, section, book or bag and drag it to another place.
+    func testDragInLists() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-uitest-tree"]
+        app.launch()
+        _ = app.wait(for: .runningForeground, timeout: 90)
+        sleep(4)
+        // (a bag's row is one button, the others are words)
+        func row(_ t: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", t)).firstMatch }
+        XCTAssertTrue(row("Chemistry").waitForExistence(timeout: 20))
+        /// `part`: how far down the other row's words to let go; `beyond`: that many points further
+        func drag(_ a: XCUIElement, to b: XCUIElement, part: Double = 0.5, beyond: Double = 0) {
+            a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.9, thenDragTo: b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: part)).withOffset(CGVector(dx: 0, dy: beyond)),
+                       withVelocity: 250, thenHoldForDuration: 0.5)
+            sleep(2)
+        }
+        Self.shot(app, "lists-before")
+        // a page above another one
+        XCTAssertLessThan(row("Test page").frame.minY, row("Test PDF").frame.minY)
+        drag(row("Test PDF"), to: row("Test page"), part: 0, beyond: -4)
+        Self.shot(app, "lists-page")
+        XCTAssertLessThan(row("Test PDF").frame.minY, row("Test page").frame.minY, "the page moved up")
+        // a page into another section
+        drag(row("Test page"), to: row("Busy week"))
+        XCTAssertGreaterThan(row("Test page").frame.minY, row("Busy week").frame.minY, "the page is in the other section")
+        // a book into a group
+        let x = row("Chemistry").frame.minX
+        drag(row("Chemistry"), to: row("Exams"))
+        Self.shot(app, "lists-group")
+        XCTAssertGreaterThan(row("Chemistry").frame.minX, x + 8, "the book is in the group")
+        XCTAssertLessThan(row("Chemistry").frame.minY, row("Physics").frame.minY)
+        // a bag above another one
+        drag(row("Second bag"), to: row("Test bag"), part: 0, beyond: -8)
+        Self.shot(app, "lists-bag")
+        XCTAssertLessThan(row("Second bag").frame.minY, row("Test bag").frame.minY, "the bag moved up")
+        // a book into another bag
+        drag(row("Physics"), to: row("Second bag"))
+        XCTAssertFalse(row("Physics").exists && row("Chemistry").exists, "the book left this bag")
+        // holding still brings the menu, as before
+        row("Busy week").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Rename"].waitForExistence(timeout: 5), "the menu is still there")
+        Self.shot(app, "lists-menu")
+    }
+
     /// An answer from ChatGPT pasted on the page, and the equation window.
     func testFormulas() throws {
         XCUIDevice.shared.orientation = .landscapeLeft

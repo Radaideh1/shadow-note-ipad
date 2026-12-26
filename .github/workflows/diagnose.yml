@@ -14,15 +14,15 @@ on:
 jobs:
   core:
     if: inputs.only != 'screen'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: swift test --package-path Packages/ShadowCore --filter "TextTests|PageTests|TemplatesTests"
+      - run: swift test --package-path Packages/ShadowCore --filter "testDragToAnotherPlace|testMoveAndShift"
 
   app:
     if: inputs.only != 'screen'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -32,7 +32,7 @@ jobs:
           xcodegen generate
           set -o pipefail
           xcodebuild -project ShadowNote.xcodeproj -scheme ShadowNote -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing > build.log 2>&1 || code=$?
+            -destination 'generic/platform=iOS Simulator' ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build-for-testing > build.log 2>&1 || code=$?
           grep -E "error:|warning: (var|unused|unre)|BUILD|TEST BUILD" build.log | sort -u | head -80
           exit ${code:-0}
 

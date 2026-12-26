@@ -307,6 +307,63 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(lib.path(of: b1.id), ["Other", "One"])
     }
 
+    /// Dragging in the lists: where things may go, and that they land there.
+    func testDragToAnotherPlace() throws {
+        let lib = Library(store: try FileStore(root: newDir()))
+        func make(_ t: ItemType, _ p: String?, _ n: String) throws -> String { try lib.add(t, under: p, title: n).id }
+        func names(_ p: String?) -> [String] { lib.children(of: p).map(\.title) }
+        func drag(_ id: String, over: String, _ part: Double) throws { if let d = lib.drop(id, over: over, part: part) { try lib.place(id, d) } }
+        let bag = try make(.bag, nil, "Bag"), bag2 = try make(.bag, nil, "Bag 2")
+        let group = try make(.group, bag, "Group"), a = try make(.book, bag, "A"), b = try make(.book, bag, "B"), group2 = try make(.group, bag, "Group 2")
+        // into a group, out of it at its edge, into another bag
+        try drag(b, over: group, 0.5)
+        XCTAssertEqual(names(group), ["B"])
+        try drag(a, over: b, 0.2)
+        XCTAssertEqual(names(group), ["A", "B"])
+        try drag(b, over: group, 0.1)
+        XCTAssertEqual(names(bag), ["B", "Group", "Group 2"])
+        try drag(b, over: bag2, 0.9)
+        XCTAssertEqual(names(bag2), ["B"])
+        // an open group's lower edge is still the group; over a book in another group, a group goes after that one
+        XCTAssertEqual(lib.drop(b, over: group, part: 0.95), TreeDrop(id: group, side: .inside))
+        XCTAssertEqual(lib.drop(b, over: group2, part: 0.95), TreeDrop(id: group2, side: .after))
+        XCTAssertEqual(lib.drop(group2, over: a, part: 0.1), TreeDrop(id: group, side: .after))
+        XCTAssertNil(lib.drop(group, over: a, part: 0.1), "not beside itself")
+        // bags
+        try drag(bag2, over: bag, 0.1)
+        XCTAssertEqual(names(nil), ["Bag 2", "Bag"])
+        XCTAssertNil(lib.drop(bag, over: group, part: 0.5))
+        // sections and pages
+        let s1 = try make(.section, a, "S1"), s2 = try make(.section, a, "S2")
+        let p1 = try make(.page, s1, "1"), p2 = try make(.page, s1, "2"), p3 = try make(.page, s1, "3")
+        try drag(p3, over: p1, 0.3)
+        XCTAssertEqual(names(s1), ["3", "1", "2"])
+        try drag(p1, over: s2, 0.5)
+        XCTAssertEqual(names(s2), ["1"])
+        try drag(p2, over: s2, 0.5)
+        XCTAssertEqual(names(s2), ["2", "1"], "right under the name of an open section")
+        try drag(s1, over: p1, 0.5)
+        XCTAssertEqual(names(a), ["S2", "S1"], "a section over another one's pages goes after it")
+        XCTAssertNil(lib.drop(p1, over: a, part: 0.5), "a page needs a section")
+        try drag(s1, over: b, 0.5)
+        XCTAssertEqual(names(b), ["S1"])
+        // the empty place under a list
+        try lib.place(p2, try XCTUnwrap(lib.dropAtEnd(p2, of: a)))
+        XCTAssertEqual(names(s2), ["1", "2"])
+        XCTAssertNil(lib.dropAtEnd(p2, of: a), "it is there already")
+        try lib.place(bag2, try XCTUnwrap(lib.dropAtEnd(bag2, of: nil)))
+        XCTAssertEqual(names(nil), ["Bag", "Bag 2"])
+        // let go where it was: nothing changes, nothing is sent
+        let was = lib.items[p1]?.updatedAt
+        try drag(p1, over: p2, 0.1)
+        XCTAssertEqual(lib.items[p1]?.updatedAt, was)
+        // all with the same number: there is still a place between them
+        for n in ["x", "y", "z"] { let i = try make(.page, s1, n); var m = try XCTUnwrap(lib.items[i]); m.order = 5; try lib.update(m) }
+        let same = names(s1)
+        try lib.move(p1, under: s1, at: 2)
+        XCTAssertEqual(names(s1), Array(same[..<2]) + ["1"] + Array(same[2...]))
+    }
+
     func testSavedPageStaysInMemory() throws {
         let dir = newDir()
         let lib = Library(store: try FileStore(root: dir))

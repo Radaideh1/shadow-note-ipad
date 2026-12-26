@@ -288,6 +288,8 @@ final class AppUI {
     var showBin = false
     /// "Open on the right": a page to show in split view
     var sideRequest: String?
+    /// what is being dragged in the lists
+    let drag = TreeDrag()
 }
 
 /// A small wrapper so sheets can be driven by an item id.

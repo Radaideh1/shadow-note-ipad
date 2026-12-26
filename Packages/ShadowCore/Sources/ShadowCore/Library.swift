@@ -130,6 +130,14 @@ public final class Library: @unchecked Sendable {
         let after = i < sibs.count ? sibs[i].order : before + 2
         it.parentId = parentId
         it.order = (before + after) / 2
+        if i > 0, i < sibs.count, !(before < it.order && it.order < after) {
+            // no room between the two (the same number on both): count them all again
+            for (k, s) in sibs.enumerated() {
+                let n = Double(k < i ? k + 1 : k + 2)
+                if s.order != n { var m = s; m.order = n; try update(m) }
+            }
+            it.order = Double(i + 1)
+        }
         try update(it)
     }
 

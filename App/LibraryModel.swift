@@ -110,6 +110,13 @@ final class LibraryModel {
         }
         if ProcessInfo.processInfo.arguments.contains("-uitest-chat") { UIPasteboard.general.string = TextSelfCheck.chat }
 
+        // more bags and books, to be dragged about
+        if ProcessInfo.processInfo.arguments.contains("-uitest-tree") {
+            _ = try? lib.add(.group, under: bag.id, title: "Exams")
+            for t in ["Chemistry", "Physics"] { _ = try? lib.add(.book, under: bag.id, title: t) }
+            _ = try? lib.add(.bag, under: nil, title: "Second bag")
+        }
+
         // a 40-page PDF with big page numbers and busy content, like lecture slides
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
             for n in 1...40 {
@@ -385,6 +392,10 @@ final class LibraryModel {
     func delete(_ id: String) { change(id) { $0.deleted = true } }
     func restore(_ id: String) { perform { try $0.restore(id) } }
     func shift(_ id: String, by step: Int) { perform { try $0.shift(id, by: step) } }
+    /// Where something dragged in the lists would go, and putting it there.
+    func drop(_ id: String, over target: String, part: Double) -> TreeDrop? { library?.drop(id, over: target, part: part) }
+    func dropAtEnd(_ id: String, of parentId: String?) -> TreeDrop? { library?.dropAtEnd(id, of: parentId) }
+    func place(_ id: String, _ to: TreeDrop) { perform { try $0.place(id, to) } }
     func move(_ id: String, into parentId: String?) { perform { try $0.move(id, under: parentId) } }
 
     private func change(_ id: String, _ edit: (inout Item) -> Void) {
