@@ -3,9 +3,14 @@ name: Quick check
 # by hand only: the core's tests and a compile of the app, without the long simulator tests
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "screen: only the tests on the screen"
+        default: ""
 
 jobs:
   core:
+    if: inputs.only != 'screen'
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -13,6 +18,7 @@ jobs:
       - run: swift test --package-path Packages/ShadowCore --filter "TextTests|PageTests|TemplatesTests"
 
   app:
+    if: inputs.only != 'screen'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -34,7 +40,8 @@ jobs:
       matrix:
         test: [testTables, testFormulas, testLassoTypeAndPaste]
     name: screen ${{ matrix.test }}
-    runs-on: macos-15
+    # (the Apple silicon machines are often all taken)
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
