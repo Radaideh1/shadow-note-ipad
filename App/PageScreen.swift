@@ -23,8 +23,8 @@ struct PageScreen: View {
                        revision: model.revision, editor: editor, onSaved: { model.pageSaved() },
                        title: page.title, created: page.createdAt, onTitle: { model.rename(page.id, to: $0) },
                        side: side, state: state, onLibraryChanged: { model.didSaveLocally() })
-                .overlay { if Space.on { PageFrame() } }
-                .padding(.bottom, Space.on ? Space.sill : 0)
+                .overlay { if let s = Skin.now { PageFrame(skin: s) } }
+                .padding(.bottom, Skin.on ? Skin.sill : 0)
                 .ignoresSafeArea(edges: .bottom)
                 .overlay(alignment: .topLeading) {
                     if let t = state.titleEdit { TitleBox(edit: t) }
@@ -56,8 +56,8 @@ struct PageScreen: View {
                         .padding(10)
                     }
                 }
-                .spaceGap([.horizontal, .top])
-                .background { if Space.on { MetalSheet().ignoresSafeArea(edges: .bottom) } }
+                .padding([.horizontal, .top], Skin.on ? 5 : 0)
+                .background { if let s = Skin.now { WallSheet(skin: s).ignoresSafeArea(edges: .bottom) } }
                 .environment(state)
         }
     }

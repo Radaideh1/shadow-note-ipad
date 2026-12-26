@@ -51,8 +51,8 @@ struct Ribbon: View {
             .disabled(!pageOpen && tab != "home" && tab != "insert")
         }
         .frame(height: 56)
-        .spacePanel()
-        .spaceGap(.horizontal)
+        .skinPanel(.tools)
+        .skinGap(.horizontal)
         .background(PaneBack(color: Theme.rib))
         .onChange(of: picture) { _, item in
             guard let item else { return }
@@ -219,11 +219,8 @@ struct Ribbon: View {
         .popover(isPresented: $colourOpen) { PageColourPopover().environment(editor) }
 
         Menu {
-            ForEach(ThemeMode.allCases) { m in
-                Button { withAnimation(.easeInOut(duration: 0.2)) { ThemeStore.shared.setMode(m) } } label: {
-                    check(m.label, ThemeStore.shared.mode == m)
-                }
-            }
+            ForEach(ThemeMode.plain) { themeButton($0) }
+            Menu("With pictures") { ForEach(ThemeMode.pictured) { themeButton($0) } }
         } label: { RibbonFace(symbol: "paintpalette", label: "Theme", showsLabel: true, on: false) }
         .accessibilityLabel("Theme")
 
@@ -252,6 +249,12 @@ struct Ribbon: View {
     }
 
     // MARK: helpers
+
+    private func themeButton(_ m: ThemeMode) -> some View {
+        Button { withAnimation(.easeInOut(duration: 0.2)) { ThemeStore.shared.setMode(m) } } label: {
+            check(m.label, ThemeStore.shared.mode == m)
+        }
+    }
 
     private func tool<Icon: View>(_ t: PenTool, _ label: String, @ViewBuilder icon: () -> Icon) -> some View {
         let on = editor.tool == t

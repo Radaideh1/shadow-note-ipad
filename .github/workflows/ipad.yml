@@ -74,6 +74,7 @@ jobs:
           - testOpenAPageAndWrite testPDFIsFastAndRemembersPages
           - testBusyPageStaysSmooth testTemplates
           - testLassoTypeAndPaste testPenSizes testSpaceLook
+          - testLooksA testLooksB testLooksC
     runs-on: macos-15-intel
     timeout-minutes: 100
     steps:

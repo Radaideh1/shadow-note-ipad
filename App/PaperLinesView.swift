@@ -166,9 +166,9 @@ final class PaperLinesView: UIView {
         s.spacing = CGFloat(rule.spacing)
         let (r, gr, b, a) = Paper.ruleColor(doc.paper["color"]?.string)
         s.ruleColor = UIColor(red: CGFloat(r), green: CGFloat(gr), blue: CGFloat(b), alpha: CGFloat(a)).cgColor
-        // the space look's own screen: quiet green lines, unless you chose a line or page colour
-        if ThemeStore.shared.mode == .space, doc.paper["color"]?.string == nil, doc.paper["bg"]?.string == nil {
-            s.ruleColor = UIColor(red: 0.25, green: 0.60, blue: 0.47, alpha: 0.38).cgColor
+        // a picture look has quiet lines in its own colour, unless you chose a line or page colour
+        if let own = Skin.now?.rule, doc.paper["color"]?.string == nil, doc.paper["bg"]?.string == nil {
+            s.ruleColor = UIColor(rgb: own.0).withAlphaComponent(own.1).cgColor
         }
         if doc.paper["a4"]?.truthy == true {
             s.guides = true

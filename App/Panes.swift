@@ -7,7 +7,7 @@ enum NavState: String {
 }
 
 /// An item's own colour, else the accent colour.
-func itemTint(_ item: Item) -> Color { item.color.flatMap(Color.init(hex:)) ?? Theme.accent }
+func itemTint(_ item: Item, head: Bool = false) -> Color { item.color.flatMap(Color.init(hex:)) ?? (head ? Theme.headAccent : Theme.accent) }
 
 // MARK: - column 1: bags (always the same list)
 
@@ -17,15 +17,15 @@ struct BagsColumn: View {
     let select: (String) -> Void
 
     var body: some View {
-        VStack(spacing: Space.on ? Space.gap : 0) {
+        VStack(spacing: Skin.gap) {
             HStack(spacing: 10) {
                 Image("Cover").resizable().interpolation(.high).scaledToFit().frame(width: 36, height: 36)
                 Text("Shadow Note").font(.system(size: 17, weight: .semibold))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14).frame(height: 58)
-            .spacePanel()
-            if !Space.on { Divider().overlay(Theme.line) }
+            .skinPanel(.head)
+            PartLine()
             VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(spacing: 3) {
@@ -59,9 +59,9 @@ struct BagsColumn: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             }
-            .spacePanel()
+            .skinPanel(.list)
         }
-        .spaceGap()
+        .skinGap()
     }
 }
 
@@ -74,19 +74,19 @@ struct BooksColumn: View {
     let open: (String) -> Void
 
     var body: some View {
-        VStack(spacing: Space.on ? Space.gap : 0) {
+        VStack(spacing: Skin.gap) {
             if let bag = model.item(bagId), bag.type == .bag, !bag.deleted {
                 HStack(spacing: 8) {
                     Text(bag.title.isEmpty ? "Untitled bag" : bag.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
                     Menu { ItemMenu(item: bag) } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 40, height: 40)
+                        Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.headAccent).frame(width: 40, height: 40)
                     }
                     .accessibilityLabel("Bag options")
                 }
                 .padding(.leading, 14).padding(.trailing, 6).frame(height: 58)
-                .spacePanel()
-                if !Space.on { Divider().overlay(Theme.line) }
+                .skinPanel(.head)
+                PartLine()
                 VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
@@ -107,14 +107,14 @@ struct BooksColumn: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
                 }
-                .spacePanel()
+                .skinPanel(.list)
             } else {
                 Spacer()
                 Tip("Choose a bag.")
                 Spacer()
             }
         }
-        .spaceGap()
+        .skinGap()
     }
 }
 
@@ -177,25 +177,25 @@ struct SectionsColumn: View {
     let addSection: () -> Void
     let addPage: () -> Void
     let addPDF: () -> Void
-    /// high enough for the picture at the foot (space look)
-    var tall = true
+    /// how high the pane is (the scene at its foot needs room)
+    var room: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: Space.on ? Space.gap : 0) {
+        VStack(spacing: Skin.gap) {
             HStack(spacing: 8) {
                 if let back {
                     Button(action: back) {
-                        Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 40, height: 40)
+                        Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.headAccent).frame(width: 40, height: 40)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Show bags and books")
                 }
                 if let book = model.item(bookId), book.type == .book, !book.deleted {
-                    TintedIcon(icon: .book, color: itemTint(book), size: 26)
+                    TintedIcon(icon: .book, color: itemTint(book, head: true), size: 26)
                     Text(book.title.isEmpty ? "Untitled book" : book.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
                     Menu { ItemMenu(item: book) } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent).frame(width: 40, height: 40)
+                        Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.headAccent).frame(width: 40, height: 40)
                     }
                     .accessibilityLabel("Book options")
                 } else {
@@ -204,8 +204,9 @@ struct SectionsColumn: View {
                 }
             }
             .padding(.leading, back == nil ? 14 : 4).padding(.trailing, 6).frame(height: 58)
-            .spacePanel()
-            if Space.on { PlanetBanner().spacePanel(cut: 9) } else { Divider().overlay(Theme.line) }
+            .skinPanel(.head)
+            PartLine()
+            SkinBanner(title: model.item(bookId)?.title ?? "")
             VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
@@ -219,20 +220,21 @@ struct SectionsColumn: View {
                 }
                 .padding(6)
             }
+            if Skin.now?.footBelow == false { SkinFoot(room: room).padding(Skin.gap) }
             Divider().overlay(Theme.line)
             HStack(spacing: 2) {
                 FooterButton(title: "Section", label: "New section", action: addSection)
                 FooterButton(title: "Page", label: "New page", action: addPage)
                 FooterButton(title: "PDF", label: "New PDF page", action: addPDF)
-                if !Space.on { Spacer(minLength: 0) }
+                if !Skin.on { Spacer(minLength: 0) }
             }
             .padding(.horizontal, 6)
             .disabled(model.item(bookId) == nil)
             }
-            .spacePanel()
-            if Space.on && tall { DishScene().spacePanel() }
+            .skinPanel(.list)
+            if Skin.now?.footBelow == true { SkinFoot(room: room) }
         }
-        .spaceGap()
+        .skinGap()
     }
 }
 
@@ -313,11 +315,11 @@ struct FooterLabel: View {
         .lineLimit(1)
         .minimumScaleFactor(0.75)
         .foregroundStyle(Theme.accent)
-        .padding(.horizontal, Space.on ? 5 : 8)
-        .frame(maxWidth: Space.on ? .infinity : nil)
-        .frame(height: Space.on ? 40 : 52)
-        .background { if Space.on { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(rgb: 0xc9622c), lineWidth: 1.3) } }
-        .padding(.vertical, Space.on ? 7 : 0)
+        .padding(.horizontal, Skin.on ? 5 : 8)
+        .frame(maxWidth: Skin.on ? .infinity : nil)
+        .frame(height: Skin.on ? 40 : 52)
+        .background { if Skin.on { RoundedRectangle(cornerRadius: 8).fill(Theme.bg.opacity(0.45)).strokeBorder(Theme.accent.opacity(0.6), lineWidth: 1.2) } }
+        .padding(.vertical, Skin.on ? 7 : 0)
         .contentShape(Rectangle())
     }
 }

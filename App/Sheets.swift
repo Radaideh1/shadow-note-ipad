@@ -103,8 +103,10 @@ private struct ThemeCard: View {
                     Rectangle().fill(Color(rgb: p.rib)).frame(height: 12)
                         .overlay(Capsule().fill(accent).frame(width: 22, height: 6))
                     HStack(spacing: 0) {
-                        Rectangle().fill(Color(rgb: p.pane)).frame(width: 26)
-                            .overlay { if mode == .space { Image("SpacePlanet").resizable().scaledToFit().padding(2) } }
+                        Rectangle().fill(Color(rgb: p.pane)).frame(width: Skin.all[mode] == nil ? 26 : 40)
+                            .overlay { if let s = Skin.all[mode] {
+                                    Color.clear.overlay { Image(s.art.isEmpty ? "SpacePlanet" : s.wallImage ?? "SkinFoot" + s.art).resizable().scaledToFill() }.clipped()
+                                } }
                         ZStack {
                             Rectangle().fill(Color(rgb: p.paper))
                             VStack(spacing: 9) {
@@ -119,7 +121,7 @@ private struct ThemeCard: View {
                     }
                 }
                 .frame(width: 104, height: 70)
-                .overlay { if mode == .space { RoundedRectangle(cornerRadius: 9).strokeBorder(Space.edge, lineWidth: 4) } }
+                .overlay { if let s = Skin.all[mode] { RoundedRectangle(cornerRadius: 9).strokeBorder(s.edgeFill, lineWidth: 3) } }
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(on ? Theme.accent : Color.secondary.opacity(0.35), lineWidth: on ? 2.5 : 1))
                 Text(mode.label).font(.system(size: 13, weight: on ? .semibold : .regular))

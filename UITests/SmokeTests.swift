@@ -254,6 +254,29 @@ final class SmokeTests: XCTestCase {
         look("Dark")
     }
 
+    /// A picture of every look with pictures, with its panes and tools in reach.
+    func testLooksA() throws { try looks(["cockpit", "observatory", "circuit", "reactor", "autumn"]) }
+    func testLooksB() throws { try looks(["wood", "blackhole", "coder", "rain"]) }
+    func testLooksC() throws { try looks(["shuttle", "shuttleDark", "japan", "japanNight"]) }
+
+    private func looks(_ names: [String]) throws {
+        XCUIDevice.shared.orientation = .portrait
+        for look in names {
+            let app = XCUIApplication()
+            app.launchArguments = ["-theme.mode", look, "-uitest"]
+            app.launch()
+            _ = app.wait(for: .runningForeground, timeout: 90)
+            let page = app.staticTexts["Test page"].firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 30), "\(look): the pages are listed")
+            page.tap()
+            XCTAssertTrue(app.otherElements["pageCanvas"].waitForExistence(timeout: 15), "\(look): the page opens")
+            sleep(2)
+            Self.shot(app, "look-" + look)
+            XCTAssertTrue(app.buttons["New section"].isHittable && app.buttons["New PDF page"].isHittable, "\(look): the buttons under the pages")
+            XCTAssertTrue(app.buttons["Settings"].isHittable && app.buttons["Draw"].isHittable, "\(look): the top bar")
+        }
+    }
+
     /// The space look: every part is there and works inside its frames.
     func testSpaceLook() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -271,6 +294,7 @@ final class SmokeTests: XCTestCase {
             let theme = app.buttons["Theme"]
             XCTAssertTrue(theme.waitForExistence(timeout: 5))
             theme.tap()
+            if look != "Dark" { app.buttons["With pictures"].tap() }
             let item = app.buttons[look].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 5))
             item.tap()
