@@ -40,7 +40,9 @@ final class MathLayoutManager: NSLayoutManager {
             guard size.width > 0 else { return }
             let color = text.attribute(.foregroundColor, at: r.location, effectiveRange: nil) as? UIColor ?? RichText.ink
             let k = size.width / (m.formula.width + 2)
-            m.formula.draw(in: ctx, at: CGPoint(x: origin.x + line.minX + at.x + k, y: origin.y + line.minY + at.y), scale: k, color: color.cgColor)
+            // (for an attachment the place is its bottom edge, not the line the letters stand on)
+            let y = origin.y + line.minY + at.y - m.formula.descent * k
+            m.formula.draw(in: ctx, at: CGPoint(x: origin.x + line.minX + at.x + k, y: y), scale: k, color: color.cgColor)
         }
     }
 }

@@ -178,7 +178,17 @@ enum RichText {
         return out
     }
 
+    /// A line whose direction is "auto" runs, and stands, as its first letter says.
+    private static func direct(_ p: NSMutableParagraphStyle, _ words: String, _ a: [NSAttributedString.Key: Any]) {
+        guard !["rtl", "ltr"].contains(a[.snDir] as? String ?? "auto") else { return }
+        let arabic = HTML.startsArabic(words)
+        p.baseWritingDirection = arabic.map { $0 ? .rightToLeft : .leftToRight } ?? .natural
+        guard a[.snAlign] == nil else { return }
+        p.alignment = a[.snCellRight] != nil ? .right : arabic.map { $0 ? .right : .left } ?? .natural
+    }
+
     /// Lines with formulas grow as tall as they need, and a formula alone on its line stands in the middle.
+    /// Lines without a direction of their own go by their first letter.
     static func fitFormulas(_ s: NSMutableAttributedString, light: Bool) {
         let ns = s.string as NSString
         var loc = 0
@@ -189,6 +199,10 @@ enum RichText {
             let words = ns.substring(with: line)
             guard words.contains("\u{fffc}") else {
                 if style.maximumLineHeight == 0 { restyle(s, range: line, light: light) }
+                guard let now = s.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle,
+                      let want = now.mutableCopy() as? NSMutableParagraphStyle else { continue }
+                direct(want, words, s.attributes(at: line.location, effectiveRange: nil))
+                if want != now { s.addAttribute(.paragraphStyle, value: want, range: line) }
                 continue
             }
             let alone = words.trimmingCharacters(in: .whitespacesAndNewlines) == "\u{fffc}"
@@ -197,6 +211,7 @@ enum RichText {
             guard let want = look?.mutableCopy() as? NSMutableParagraphStyle else { continue }
             want.maximumLineHeight = 0
             want.paragraphSpacing = 2
+            direct(want, words, s.attributes(at: line.location, effectiveRange: nil))
             if alone, s.attribute(.snAlign, at: line.location, effectiveRange: nil) == nil { want.alignment = .center }
             if want != style { s.addAttribute(.paragraphStyle, value: want, range: line) }
         }

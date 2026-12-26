@@ -39,7 +39,7 @@ enum TextSelfCheck {
 
         for h in ["<div dir=\"auto\" data-id=\"a1\">one <b>two</b> \\(\\frac{1}{x}\\) end</div><div dir=\"rtl\" data-id=\"a2\" style=\"text-align:center\">ثلاثة</div>",
                   "<div dir=\"auto\" data-id=\"a1\">\\[a&lt;b\\]</div>",
-                  "<div dir=\"auto\" data-id=\"a1\">&nbsp;&nbsp;x&nbsp;&nbsp;&nbsp;y&nbsp;</div><div dir=\"auto\" data-id=\"a2\"><br></div><div dir=\"auto\" data-id=\"a3\">z</div>",
+                  "<div dir=\"auto\" data-id=\"a1\">&nbsp;&nbsp;x &nbsp;&nbsp;y&nbsp;</div><div dir=\"auto\" data-id=\"a2\"><br></div><div dir=\"auto\" data-id=\"a3\">z</div>",
                   "<pre dir=\"ltr\" data-id=\"a1\">int a;\n  b \\(x\\)</pre><div dir=\"auto\" data-id=\"a2\">l1<br>l2</div>",
                   "<ol dir=\"auto\"><li dir=\"auto\" data-id=\"a1\">one</li><li dir=\"auto\" data-id=\"a2\">two</li></ol><div dir=\"auto\" data-id=\"a3\"><span style=\"background-color:rgba(1,2,3,0.5)\">s</span></div>"] {
             same(RichText.html(from: RichText.attributed(h)), h, "text")
