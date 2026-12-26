@@ -392,6 +392,25 @@ private struct TopBar: View {
     let openAll: () -> Void
     let export: () -> Void
 
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            ForEach(["home", "insert", "draw", "view"], id: \.self) { t in
+                Button { withAnimation(.snappy(duration: 0.2)) { tab = t } } label: {
+                    Text(t.capitalized)
+                        .font(.system(size: 15, weight: tab == t ? .semibold : .regular))
+                        .foregroundStyle(tab == t ? Theme.onTab : Theme.offTab)
+                        .padding(.horizontal, Skin.on ? 14 : 17).frame(height: 36)
+                        .background { TabBack(on: tab == t) }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(tab == t ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background { TabsBack() }
+    }
+
     var body: some View {
         ZStack {
             HStack(spacing: 2) {
@@ -402,7 +421,7 @@ private struct TopBar: View {
                         Text(book.map { $0.title.isEmpty ? "Untitled book" : $0.title } ?? "Shadow Note")
                             .font(.system(size: 16, weight: .medium))
                             .lineLimit(1)
-                            .frame(maxWidth: 220, alignment: .leading)
+                            .frame(maxWidth: Skin.on ? nil : 220, alignment: .leading)
                     }
                     .padding(.horizontal, 10).frame(height: 42)
                     .skinPanel(.chip)
@@ -410,7 +429,12 @@ private struct TopBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Books")
-                Spacer()
+                Spacer(minLength: 6)
+                // framed parts stand side by side: a long book name gets shorter instead of going under the tabs
+                if Skin.on && !editor.reading {
+                    tabs.fixedSize().layoutPriority(1)
+                    Spacer(minLength: 6)
+                }
                 HStack(spacing: Skin.on ? 0 : 2) {
                 SyncDot()
                 bar("book", "Reading mode", on: editor.reading) { withAnimation(.snappy) { editor.reading.toggle() } }
@@ -424,6 +448,7 @@ private struct TopBar: View {
                 }
                 .padding(.leading, Skin.on ? 14 : 0)
                 .skinPanel(.chip, lean: 16)
+                .layoutPriority(1)
             }
             if editor.reading {
                 Button { withAnimation(.snappy) { editor.reading = false } } label: {
@@ -434,23 +459,8 @@ private struct TopBar: View {
                         .background(Capsule().fill(Theme.accent))
                 }
                 .buttonStyle(.plain)
-            } else {
-                HStack(spacing: 2) {
-                    ForEach(["home", "insert", "draw", "view"], id: \.self) { t in
-                        Button { withAnimation(.snappy(duration: 0.2)) { tab = t } } label: {
-                            Text(t.capitalized)
-                                .font(.system(size: 15, weight: tab == t ? .semibold : .regular))
-                                .foregroundStyle(tab == t ? Theme.onTab : Theme.offTab)
-                                .padding(.horizontal, Skin.on ? 14 : 17).frame(height: 36)
-                                .background { TabBack(on: tab == t) }
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(tab == t ? .isSelected : [])
-                    }
-                }
-                .padding(3)
-                .background { TabsBack() }
+            } else if !Skin.on {
+                tabs
             }
         }
         .padding(.horizontal, 8)

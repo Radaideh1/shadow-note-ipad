@@ -167,7 +167,8 @@ final class PaperLinesView: UIView {
         let (r, gr, b, a) = Paper.ruleColor(doc.paper["color"]?.string)
         s.ruleColor = UIColor(red: CGFloat(r), green: CGFloat(gr), blue: CGFloat(b), alpha: CGFloat(a)).cgColor
         // a picture look has quiet lines in its own colour, unless you chose a line or page colour
-        if let own = Skin.now?.rule, doc.paper["color"]?.string == nil, doc.paper["bg"]?.string == nil {
+        // (every new page is saved with "blue", so blue counts as not chosen)
+        if let own = Skin.now?.rule, (doc.paper["color"]?.string ?? "blue") == "blue", doc.paper["bg"]?.string == nil {
             s.ruleColor = UIColor(rgb: own.0).withAlphaComponent(own.1).cgColor
         }
         if doc.paper["a4"]?.truthy == true {
