@@ -838,7 +838,7 @@ final class SmokeTests: XCTestCase {
         func drag(_ a: XCUIElement, to b: XCUIElement, part: Double = 0.5, beyond: Double = 0) {
             a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .press(forDuration: 0.9, thenDragTo: b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: part)).withOffset(CGVector(dx: 0, dy: beyond)),
-                       withVelocity: 250, thenHoldForDuration: 0.5)
+                       withVelocity: 250, thenHoldForDuration: 0.3)
             sleep(2)
         }
         Self.shot(app, "lists-before")

@@ -45,9 +45,8 @@ struct BagsColumn: View {
                         .frame(minHeight: 62)
                         .background(ChosenRow(on: on, radius: 11))
                         .contentShape(Rectangle())
-                        .onTapGesture { select(bag.id) }
-                        .movable(bag, gap: 3, radius: 11) { if !on, model.item(ui.drag.id ?? "")?.type != .bag { select(bag.id) } }
-                        .contextMenu { ItemMenu(item: bag) }
+                        .onTapGesture { ui.drag.tap { select(bag.id) } }
+                        .movable(bag, gap: 3, radius: 11) { if !on, model.item(ui.drag.held ?? "")?.type != .bag { select(bag.id) } }
                         .accessibilityElement(children: .combine)
                         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                         .dropLine(bag.id)
@@ -55,7 +54,7 @@ struct BagsColumn: View {
                     ListEnd(parent: nil)
                 }
                 .padding(6)
-                .rollsWhileDragging()
+                .holdsRows()
             }
             Divider().overlay(Theme.line)
             FooterButton(title: "Bag", label: "New bag") {
@@ -101,7 +100,7 @@ struct BooksColumn: View {
                         ListEnd(parent: bag.id)
                     }
                     .padding(6)
-                    .rollsWhileDragging()
+                    .holdsRows()
                 }
                 Divider().overlay(Theme.line)
                 Menu {
@@ -147,7 +146,7 @@ private struct BookTreeRow: View {
 
     /// Something is held over this row for a moment: a closed group opens, a book shows its sections.
     private func rest() {
-        guard let t = model.item(ui.drag.id ?? "")?.type else { return }
+        guard let t = model.item(ui.drag.held ?? "")?.type else { return }
         if item.type == .group { if t == .book { model.setCollapsed(item.id, false) } } else if (t == .section || t == .page), item.id != bookId { open(item.id) }
     }
 
@@ -174,10 +173,9 @@ private struct BookTreeRow: View {
         .background(ChosenRow(on: on, radius: 10))
         .contentShape(Rectangle())
         .onTapGesture {
-            if isBook { open(item.id) } else { withAnimation(.snappy) { model.setCollapsed(item.id, !item.collapsed) } }
+            ui.drag.tap { if isBook { open(item.id) } else { withAnimation(.snappy) { model.setCollapsed(item.id, !item.collapsed) } } }
         }
         .movable(item, gap: 2, open: rest)
-        .contextMenu { ItemMenu(item: item) }
     }
 }
 
@@ -236,7 +234,7 @@ struct SectionsColumn: View {
                     }
                 }
                 .padding(6)
-                .rollsWhileDragging()
+                .holdsRows()
             }
             if Skin.now?.footBelow == false { SkinFoot(room: room).padding(Skin.gap) }
             Divider().overlay(Theme.line)
@@ -285,11 +283,10 @@ private struct SectionRows: View {
             .padding(.leading, 6).padding(.trailing, 2)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.snappy) { model.setCollapsed(section.id, !section.collapsed) } }
+            .onTapGesture { ui.drag.tap { withAnimation(.snappy) { model.setCollapsed(section.id, !section.collapsed) } } }
             .movable(section, gap: 1, radius: 9) {
-                if model.item(ui.drag.id ?? "")?.type == .page { model.setCollapsed(section.id, false) }
+                if model.item(ui.drag.held ?? "")?.type == .page { model.setCollapsed(section.id, false) }
             }
-            .contextMenu { ItemMenu(item: section) }
 
             if !section.collapsed {
                 ForEach(pages) { p in
@@ -312,9 +309,8 @@ private struct SectionRows: View {
                         if on { RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 3).padding(.vertical, 10).padding(.leading, 30) }
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { open(p.id) }
+                    .onTapGesture { ui.drag.tap { open(p.id) } }
                     .movable(p, gap: 1, radius: 9)
-                    .contextMenu { ItemMenu(item: p) }
                     .dropLine(p.id, indent: 30)
                 }
             }
@@ -362,35 +358,42 @@ struct FooterButton: View {
 
 // MARK: - shared pieces
 
-/// The same menu from ⋯ and from a long press.
+/// The same menu from ⋯ and from holding a row.
 struct ItemMenu: View {
     @Environment(LibraryModel.self) private var model
     @Environment(AppUI.self) private var ui
     let item: Item
 
+    /// In a row's own menu: that closes first (a sheet or a question can't open over it).
+    private func run(_ f: @escaping () -> Void) {
+        guard ui.drag.menu != nil else { f(); return }
+        ui.drag.menu = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: f)
+    }
+
     var body: some View {
         ForEach(LibraryModel.childTypes(of: item.type), id: \.self) { t in
-            Button { _ = model.add(t, under: item.id); if item.collapsed { model.setCollapsed(item.id, false) } } label: {
+            Button { run { _ = model.add(t, under: item.id); if item.collapsed { model.setCollapsed(item.id, false) } } } label: {
                 Label("New \(t.label.lowercased())", systemImage: t.symbol)
             }
         }
         if item.type == .page {
-            Button { ui.sideRequest = item.id } label: { Label("Open on the right", systemImage: "rectangle.split.2x1") }
+            Button { run { ui.sideRequest = item.id } } label: { Label("Open on the right", systemImage: "rectangle.split.2x1") }
         }
-        Button { ui.renaming = ShadowItemRef(id: item.id) } label: { Label("Rename", systemImage: "pencil") }
+        Button { run { ui.renaming = ShadowItemRef(id: item.id) } } label: { Label("Rename", systemImage: "pencil") }
         if item.type != .page {
             Menu {
-                Button("No colour") { model.setColor(item.id, nil) }
-                ForEach(itemColors, id: \.hex) { c in Button(c.name) { model.setColor(item.id, c.hex) } }
+                Button("No colour") { run { model.setColor(item.id, nil) } }
+                ForEach(itemColors, id: \.hex) { c in Button(c.name) { run { model.setColor(item.id, c.hex) } } }
             } label: { Label("Colour", systemImage: "paintpalette") }
         }
-        Button { model.shift(item.id, by: -1) } label: { Label("Move up", systemImage: "arrow.up") }
-        Button { model.shift(item.id, by: 1) } label: { Label("Move down", systemImage: "arrow.down") }
+        Button { run { model.shift(item.id, by: -1) } } label: { Label("Move up", systemImage: "arrow.up") }
+        Button { run { model.shift(item.id, by: 1) } } label: { Label("Move down", systemImage: "arrow.down") }
         if item.type != .bag {
-            Button { ui.moving = ShadowItemRef(id: item.id) } label: { Label("Move to…", systemImage: "folder") }
+            Button { run { ui.moving = ShadowItemRef(id: item.id) } } label: { Label("Move to…", systemImage: "folder") }
         }
         Divider()
-        Button(role: .destructive) { model.delete(item.id) } label: { Label("Delete", systemImage: "trash") }
+        Button(role: .destructive) { run { model.delete(item.id) } } label: { Label("Delete", systemImage: "trash") }
     }
 }
 

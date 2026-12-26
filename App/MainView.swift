@@ -45,6 +45,7 @@ struct MainView: View {
                 }
             }
         }
+        .overlay { DragLayer() }
         .overlay(alignment: .bottom) { NoticeView(text: editor.notice) { editor.notice = nil } }
         .background(Theme.bg.ignoresSafeArea())
         .foregroundStyle(Theme.ink)
