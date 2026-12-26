@@ -58,10 +58,10 @@ public enum Markdown {
     private static let drawn = Re(#"<(h[1-6]|b|strong|li|table|math|blockquote|pre)[\s>]|class="[^"]*katex|data-math="#, .caseInsensitive)
 
     /// What is on the clipboard as the HTML of a text box: formatted HTML first, then Markdown, then plain words.
-    public static func pasted(text: String, html: String?) -> String {
+    public static func pasted(text: String, html: String?, pictures: Set<String> = []) -> String {
         let written = looksLike(text)
-        if let html, !html.isEmpty, !(written && !drawn.test(html)) {
-            let c = PasteHTML.clean(html)
+        if let html, !html.isEmpty, !(written && pictures.isEmpty && !drawn.test(html)) {
+            let c = PasteHTML.clean(html, pictures: pictures)
             if !c.isEmpty { return c }
         }
         return written ? toHTML(text) : plainHTML(text)

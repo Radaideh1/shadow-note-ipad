@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: swift test --package-path Packages/ShadowCore --filter "testDragToAnotherPlace|testMoveAndShift"
+      - run: swift test --package-path Packages/ShadowCore --filter "TextPictureTests|TextTests"
 
   app:
     if: inputs.only != 'screen'

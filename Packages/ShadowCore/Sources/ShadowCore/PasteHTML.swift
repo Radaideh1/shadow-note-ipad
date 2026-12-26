@@ -3,8 +3,9 @@ import Foundation
 /// HTML from web pages, Word, Google Docs and assistants, turned into the few tags a text box uses: headings, lists,
 /// tables, links and formulas stay; colours, fonts and sizes go (the words take the page's own look).
 public enum PasteHTML {
-    public static func clean(_ html: String) -> String {
-        let b = Builder()
+    /// `pictures`: the ids of those pictures in it that are ours; every other one goes.
+    public static func clean(_ html: String, pictures: Set<String> = []) -> String {
+        let b = Builder(pictures)
         b.children(HTML.parse(html), Look(), "auto", "div", 0)
         return b.html()
     }
@@ -34,6 +35,9 @@ public enum PasteHTML {
         private var fresh = true   // the last line is still empty and unused
         private var split = false  // what comes next starts a line of its own (after a formula that has one)
         private var lastDir = "auto"
+        private let given: Set<String>
+
+        init(_ pictures: Set<String>) { given = pictures }
 
         private var line: Line {
             get { if case .line(let l) = out[out.count - 1] { return l }; return Line() }
@@ -178,6 +182,12 @@ public enum PasteHTML {
                 if n.hasClass("nlink"), let p = n.attrs["data-p"] {
                     look.link = "<a class=\"nlink\" contenteditable=\"false\" data-p=\"\(HTML.escape(p))\" data-b=\"\(HTML.escape(n.attrs["data-b"] ?? ""))\" href=\"#\">"
                 } else if let h = n.attrs["href"], h.lowercased().hasPrefix("http://") || h.lowercased().hasPrefix("https://") { look.link = PasteHTML.link(h) }
+            case "img":
+                if let p = n.attrs["data-id"], p.hasPrefix("x-"), given.contains(String(p.dropFirst(2))),
+                   let w = Double(n.attrs["width"] ?? ""), let h = Double(n.attrs["height"] ?? "") {
+                    insert(TextPictures.Tag(id: String(p.dropFirst(2)), w: w, h: h).html, Look(), raw: true)
+                }
+                return
             case "hr":
                 start("hr", nil, dir)
                 fresh = false
@@ -185,7 +195,7 @@ public enum PasteHTML {
             case "ul", "ol": list(n, look, n.attrs["dir"]?.lowercased() ?? dir, depth, t == "ol"); return
             case "table":
                 let made = HTMLTable(n, pasting: true, around: dir) { cell in
-                    let b = Builder()
+                    let b = Builder(self.given)
                     var l = Line()
                     let d = cell.attrs["dir"]?.lowercased() ?? ""
                     l.dir = d == "rtl" || d == "ltr" ? d : "auto"

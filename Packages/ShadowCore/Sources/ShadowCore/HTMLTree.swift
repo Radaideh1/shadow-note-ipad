@@ -213,7 +213,7 @@ public enum HTML {
         func text(_ a: Int, _ b: Int) {
             let s = ns.substring(with: NSRange(location: a, length: max(0, b - a)))
             let t = parse(s)
-            if !t.allText.trimmed.isEmpty || t.find("br") != nil || t.find("hr") != nil || s.contains("todo") || s.contains("&nbsp;") { out.append(.text(s)) }
+            if !t.allText.trimmed.isEmpty || t.find("br") != nil || t.find("hr") != nil || t.find("img") != nil || s.contains("todo") || s.contains("&nbsp;") { out.append(.text(s)) }
         }
         var last = 0, open = 0, depth = 0
         for m in tableTag.all(html) {

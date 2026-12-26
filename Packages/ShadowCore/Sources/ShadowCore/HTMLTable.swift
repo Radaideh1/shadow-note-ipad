@@ -24,7 +24,7 @@ public struct HTMLTable: Equatable {
 
         public var isEmpty: Bool {
             let n = HTML.parse(html)
-            return n.allText.trimmed.isEmpty && !html.contains("todo") && n.find("hr") == nil
+            return n.allText.trimmed.isEmpty && !html.contains("todo") && n.find("hr") == nil && n.find("img") == nil
         }
         func covers(_ r: Int, _ c: Int) -> Bool { r >= row && r < row + rows && c >= col && c < col + cols }
     }

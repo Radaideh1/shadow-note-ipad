@@ -43,6 +43,19 @@ public enum Paper {
 
     public static func ruleColor(_ name: String?) -> (Double, Double, Double, Double) { ruleColors[name ?? ""] ?? ruleColors["blue"]! }
 
+    /// The distance between the rules: the one a page from OneNote came with (`gap`), or that of its kind of paper.
+    public static func spacing(_ paper: [String: JSON]) -> Double {
+        if let own = paper["gap"]?.double, own >= 8, own <= 400 { return own }
+        return rule(paper["rule"]?.string).spacing
+    }
+
+    /// The exact rule colour a page came with (`line`), as long as it is calm on this page colour; else nil.
+    public static func ownLine(_ paper: [String: JSON], page: (Double, Double, Double)) -> (Double, Double, Double)? {
+        guard let c = paper["line"]?.string.flatMap(rgb) else { return nil }
+        func light(_ c: (Double, Double, Double)) -> Double { 0.299 * c.0 + 0.587 * c.1 + 0.114 * c.2 }
+        return abs(light(c) - light(page)) < 0.5 ? c : nil
+    }
+
     /// `#rrggbb` → 0…1 components.
     public static func rgb(_ hex: String) -> (Double, Double, Double)? {
         guard hex.count == 7, hex.hasPrefix("#"), let v = UInt32(hex.dropFirst(), radix: 16) else { return nil }
