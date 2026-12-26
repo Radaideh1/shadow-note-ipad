@@ -249,7 +249,7 @@ struct MainView: View {
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
                     }
                     .buttonStyle(.plain)
-                    .padding(10)
+                    .padding(Space.on ? 20 : 10)
                     .accessibilityLabel("Show bags, books and pages")
                     .transition(.opacity)
                 }

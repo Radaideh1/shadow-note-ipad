@@ -15,6 +15,12 @@ final class SmokeTests: XCTestCase {
         return app
     }
 
+    /// The simulator's keyboard shows before it takes keys the first time: wait until its keys are really there.
+    static func keyboardReady(_ app: XCUIApplication) {
+        XCTAssertTrue(app.keyboards.keys.firstMatch.waitForExistence(timeout: 20), "the keyboard opens")
+        sleep(3)
+    }
+
     func testOpenAPageAndWrite() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = Self.launch()
@@ -41,7 +47,7 @@ final class SmokeTests: XCTestCase {
         }
         XCTAssertTrue(titleField.exists, "tapping the title area opens the title for typing")
         titleField.tap()
-        sleep(1)
+        Self.keyboardReady(app)
         // the box starts with the page's title ("Test page"): clear it, then type
         titleField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12))
         let renamed = Date()
@@ -252,14 +258,19 @@ final class SmokeTests: XCTestCase {
     func testSpaceLook() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = Self.launch()
-        let page = app.staticTexts["Test page"]
+        // (a retry starts with the panes as the last try left them)
+        let showPages = app.buttons["Show sections and pages"]
+        if showPages.waitForExistence(timeout: 5) { showPages.tap() }
+        let page = app.staticTexts["Test page"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 20))
         page.tap()
         let canvas = app.otherElements["pageCanvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         func pick(_ look: String) {
             app.buttons["View"].tap()
-            app.buttons["Theme"].tap()
+            let theme = app.buttons["Theme"]
+            XCTAssertTrue(theme.waitForExistence(timeout: 5))
+            theme.tap()
             let item = app.buttons[look].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 5))
             item.tap()
@@ -289,7 +300,8 @@ final class SmokeTests: XCTestCase {
         sleep(2)
         Self.shot(app, "space-portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
-        sleep(1)
+        sleep(5) // (a tap while the screen still turns lands somewhere else)
+        app.buttons["Show sections and pages"].tap()
         pick("Dark")
     }
 
@@ -689,6 +701,7 @@ final class SmokeTests: XCTestCase {
         at(0.3, 0.8).tap()
         let box = app.textViews["textBox"]
         XCTAssertTrue(box.waitForExistence(timeout: 5), "a tap on an empty place starts typing there")
+        Self.keyboardReady(app)
         box.typeText("Hello")
         Self.shot(app, "type-cursor")
         // a tap somewhere else keeps the text and moves the cursor there (the page moved up for the keyboard)
