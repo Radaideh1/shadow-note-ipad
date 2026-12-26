@@ -96,13 +96,15 @@ private struct ThemeCard: View {
 
     var body: some View {
         let p = Palette.of(mode)
+        let accent = Color(hex: ThemeStore.accent(for: mode)) ?? Theme.accent
         Button(action: pick) {
             VStack(spacing: 7) {
                 VStack(spacing: 0) {
                     Rectangle().fill(Color(rgb: p.rib)).frame(height: 12)
-                        .overlay(Capsule().fill(Theme.accent).frame(width: 22, height: 6))
+                        .overlay(Capsule().fill(accent).frame(width: 22, height: 6))
                     HStack(spacing: 0) {
                         Rectangle().fill(Color(rgb: p.pane)).frame(width: 26)
+                            .overlay { if mode == .space { Image("SpacePlanet").resizable().scaledToFit().padding(2) } }
                         ZStack {
                             Rectangle().fill(Color(rgb: p.paper))
                             VStack(spacing: 9) {
@@ -117,6 +119,7 @@ private struct ThemeCard: View {
                     }
                 }
                 .frame(width: 104, height: 70)
+                .overlay { if mode == .space { RoundedRectangle(cornerRadius: 9).strokeBorder(Space.edge, lineWidth: 4) } }
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(on ? Theme.accent : Color.secondary.opacity(0.35), lineWidth: on ? 2.5 : 1))
                 Text(mode.label).font(.system(size: 13, weight: on ? .semibold : .regular))

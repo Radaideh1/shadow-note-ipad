@@ -3,9 +3,10 @@ import UIKit
 
 // MARK: - themes
 
-/// The looks you can choose (View › Theme, or Settings). The last four are soft and easy on the eyes.
+/// The looks you can choose (View › Theme, or Settings). Sepia to Night blue are soft and easy on the eyes;
+/// Space station also dresses the panes and the page (SpaceLook.swift).
 enum ThemeMode: String, CaseIterable, Identifiable {
-    case light, dark, black, sepia, mist, forest, night
+    case light, dark, black, sepia, mist, forest, night, space
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -16,6 +17,7 @@ enum ThemeMode: String, CaseIterable, Identifiable {
         case .mist: return "Mist"
         case .forest: return "Forest"
         case .night: return "Night blue"
+        case .space: return "Space station"
         }
     }
 }
@@ -59,6 +61,10 @@ struct Palette {
             return Palette(bg: 0x10151f, pane: 0x161e2d, pane2: 0x1a2334, rib: 0x141b28, line: 0x29344a,
                            ink: 0xdce3ee, mute: 0x8590a6, hov: 0x212b3f, selb: 0x29354d,
                            chipWhite: true, chipOpacity: 0.07, paper: 0x141b28, desk: 0x0c111a, scheme: .dark)
+        case .space:  // dark green screens in brown metal, cream letters
+            return Palette(bg: 0x0a0e0c, pane: 0x0d120f, pane2: 0x141914, rib: 0x0b100d, line: 0x4a3626,
+                           ink: 0xf4e6cf, mute: 0xa89a86, hov: 0x1f2019, selb: 0x33260f,
+                           chipWhite: true, chipOpacity: 0.07, paper: 0x071512, desk: 0x040d0b, scheme: .dark)
         }
     }
 }
@@ -79,13 +85,23 @@ final class ThemeStore {
     private init() {
         let d = UserDefaults.standard
         mode = ThemeMode(rawValue: d.string(forKey: "theme.mode") ?? "") ?? .dark
-        accentHex = d.string(forKey: "theme.accent") ?? "#d4a72c"
+        accentHex = Self.accent(for: ThemeMode(rawValue: d.string(forKey: "theme.mode") ?? "") ?? .dark)
     }
 
     var palette: Palette { Palette.of(mode) }
 
-    func setMode(_ m: ThemeMode) { mode = m; UserDefaults.standard.set(m.rawValue, forKey: "theme.mode") }
-    func setAccent(_ hex: String) { accentHex = hex; UserDefaults.standard.set(hex, forKey: "theme.accent") }
+    /// The space look keeps an accent of its own (orange lights); the other looks share one.
+    private static func accentKey(_ m: ThemeMode) -> String { m == .space ? "theme.accent.space" : "theme.accent" }
+    static func accent(for m: ThemeMode) -> String {
+        UserDefaults.standard.string(forKey: accentKey(m)) ?? (m == .space ? "#f29a35" : "#d4a72c")
+    }
+
+    func setMode(_ m: ThemeMode) {
+        mode = m
+        accentHex = Self.accent(for: m)
+        UserDefaults.standard.set(m.rawValue, forKey: "theme.mode")
+    }
+    func setAccent(_ hex: String) { accentHex = hex; UserDefaults.standard.set(hex, forKey: Self.accentKey(mode)) }
 }
 
 /// The colours views use; they follow the chosen look.

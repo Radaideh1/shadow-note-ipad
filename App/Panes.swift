@@ -17,14 +17,16 @@ struct BagsColumn: View {
     let select: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: Space.on ? Space.gap : 0) {
             HStack(spacing: 10) {
                 Image("Cover").resizable().interpolation(.high).scaledToFit().frame(width: 36, height: 36)
                 Text("Shadow Note").font(.system(size: 17, weight: .semibold))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14).frame(height: 58)
-            Divider().overlay(Theme.line)
+            .spacePanel()
+            if !Space.on { Divider().overlay(Theme.line) }
+            VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(spacing: 3) {
                     let bags = model.children(of: nil)
@@ -40,7 +42,7 @@ struct BagsColumn: View {
                         }
                         .padding(.horizontal, 10)
                         .frame(minHeight: 62)
-                        .background(RoundedRectangle(cornerRadius: 11).fill(on ? Theme.selb : .clear))
+                        .background(ChosenRow(on: on, radius: 11))
                         .contentShape(Rectangle())
                         .onTapGesture { select(bag.id) }
                         .contextMenu { ItemMenu(item: bag) }
@@ -56,7 +58,10 @@ struct BagsColumn: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
+            }
+            .spacePanel()
         }
+        .spaceGap()
     }
 }
 
@@ -69,7 +74,7 @@ struct BooksColumn: View {
     let open: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: Space.on ? Space.gap : 0) {
             if let bag = model.item(bagId), bag.type == .bag, !bag.deleted {
                 HStack(spacing: 8) {
                     Text(bag.title.isEmpty ? "Untitled bag" : bag.title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
@@ -80,7 +85,9 @@ struct BooksColumn: View {
                     .accessibilityLabel("Bag options")
                 }
                 .padding(.leading, 14).padding(.trailing, 6).frame(height: 58)
-                Divider().overlay(Theme.line)
+                .spacePanel()
+                if !Space.on { Divider().overlay(Theme.line) }
+                VStack(spacing: 0) {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         let kids = model.children(of: bag.id)
@@ -99,12 +106,15 @@ struct BooksColumn: View {
                 .accessibilityLabel("New book or group")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10)
+                }
+                .spacePanel()
             } else {
                 Spacer()
                 Tip("Choose a bag.")
                 Spacer()
             }
         }
+        .spaceGap()
     }
 }
 
@@ -146,7 +156,7 @@ private struct BookTreeRow: View {
         .padding(.leading, CGFloat(depth) * 16 + 8)
         .padding(.trailing, 8)
         .frame(minHeight: isBook ? 50 : 44)
-        .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.selb : .clear))
+        .background(ChosenRow(on: on, radius: 10))
         .contentShape(Rectangle())
         .onTapGesture {
             if isBook { open(item.id) } else { withAnimation(.snappy) { model.setCollapsed(item.id, !item.collapsed) } }
@@ -167,9 +177,11 @@ struct SectionsColumn: View {
     let addSection: () -> Void
     let addPage: () -> Void
     let addPDF: () -> Void
+    /// high enough for the picture at the foot (space look)
+    var tall = true
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: Space.on ? Space.gap : 0) {
             HStack(spacing: 8) {
                 if let back {
                     Button(action: back) {
@@ -192,7 +204,9 @@ struct SectionsColumn: View {
                 }
             }
             .padding(.leading, back == nil ? 14 : 4).padding(.trailing, 6).frame(height: 58)
-            Divider().overlay(Theme.line)
+            .spacePanel()
+            if Space.on { PlanetBanner().spacePanel(cut: 9) } else { Divider().overlay(Theme.line) }
+            VStack(spacing: 0) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     if let book = model.item(bookId), book.type == .book, !book.deleted {
@@ -210,11 +224,15 @@ struct SectionsColumn: View {
                 FooterButton(title: "Section", label: "New section", action: addSection)
                 FooterButton(title: "Page", label: "New page", action: addPage)
                 FooterButton(title: "PDF", label: "New PDF page", action: addPDF)
-                Spacer(minLength: 0)
+                if !Space.on { Spacer(minLength: 0) }
             }
             .padding(.horizontal, 6)
             .disabled(model.item(bookId) == nil)
+            }
+            .spacePanel()
+            if Space.on && tall { DishScene().spacePanel() }
         }
+        .spaceGap()
     }
 }
 
@@ -265,7 +283,7 @@ private struct SectionRows: View {
                     }
                     .padding(.leading, 40).padding(.trailing, 10)
                     .frame(minHeight: 50)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(on ? Theme.selb : .clear))
+                    .background(ChosenRow(on: on, radius: 9))
                     .overlay(alignment: .leading) {
                         if on { RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 3).padding(.vertical, 10).padding(.leading, 30) }
                     }
@@ -292,9 +310,14 @@ struct FooterLabel: View {
             Image(systemName: "plus").font(.system(size: 16, weight: .medium))
             Text(title).font(.system(size: 16, weight: .medium))
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
         .foregroundStyle(Theme.accent)
-        .padding(.horizontal, 8)
-        .frame(height: 52)
+        .padding(.horizontal, Space.on ? 5 : 8)
+        .frame(maxWidth: Space.on ? .infinity : nil)
+        .frame(height: Space.on ? 40 : 52)
+        .background { if Space.on { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(rgb: 0xc9622c), lineWidth: 1.3) } }
+        .padding(.vertical, Space.on ? 7 : 0)
         .contentShape(Rectangle())
     }
 }

@@ -30,14 +30,14 @@ struct MainView: View {
             let narrow = Self.overlays(nav, width: geo.size.width)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
-                    if !narrow && nav != .hidden { columns(narrow: false, width: geo.size.width).transition(.move(edge: .leading)) }
+                    if !narrow && nav != .hidden { columns(narrow: false, size: geo.size).transition(.move(edge: .leading)) }
                     main(narrow: narrow)
                 }
                 if narrow && nav != .hidden {
                     Color.black.opacity(0.45)
                         .ignoresSafeArea()
                         .onTapGesture { setNav(.hidden) }
-                    columns(narrow: true, width: geo.size.width)
+                    columns(narrow: true, size: geo.size)
                         .shadow(color: .black.opacity(0.5), radius: 20)
                         .transition(.move(edge: .leading))
                 }
@@ -168,29 +168,30 @@ struct MainView: View {
         }
     }
 
-    private func columns(narrow: Bool, width: CGFloat) -> some View {
+    private func columns(narrow: Bool, size: CGSize) -> some View {
         HStack(spacing: 0) {
             if nav == .all {
                 BagsColumn(bagId: currentBag, select: selectBag)
                     .frame(width: 236)
-                    .background(Theme.pane)
+                    .background(PaneBack(color: Theme.pane))
                 Divider().overlay(Theme.line)
                 BooksColumn(bagId: currentBag, bookId: bookId, open: openBook)
                     .frame(width: 246)
-                    .background(Theme.pane2)
+                    .background(PaneBack(color: Theme.pane2))
                 Divider().overlay(Theme.line)
             }
             SectionsColumn(bookId: bookId, pageId: pageId,
                            open: { id in
                                pageId = id
                                // over the page: step aside so you can write (keep the pages beside it if they fit)
-                               if narrow { setNav(Self.overlays(.pages, width: width) ? .hidden : .pages) }
+                               if narrow { setNav(Self.overlays(.pages, width: size.width) ? .hidden : .pages) }
                            },
                            back: nav == .pages ? { setNav(.all) } : nil,
                            addSection: addSection, addPage: addPage,
-                           addPDF: { pdfIntoPage = false; pickingPDF = true })
+                           addPDF: { pdfIntoPage = false; pickingPDF = true },
+                           tall: size.height > 640)
                 .frame(width: 276)
-                .background(nav == .all ? Theme.rib : Theme.pane2)
+                .background(PaneBack(color: nav == .all ? Theme.rib : Theme.pane2))
             Divider().overlay(Theme.line)
         }
     }
@@ -404,11 +405,13 @@ private struct TopBar: View {
                             .frame(maxWidth: 220, alignment: .leading)
                     }
                     .padding(.horizontal, 10).frame(height: 42)
+                    .spacePanel(cut: 10)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Books")
                 Spacer()
+                HStack(spacing: Space.on ? 0 : 2) {
                 SyncDot()
                 bar("book", "Reading mode", on: editor.reading) { withAnimation(.snappy) { editor.reading.toggle() } }
                 bar("square.and.arrow.up", "Share") { export() }
@@ -418,6 +421,9 @@ private struct TopBar: View {
                 // -><- shows the sections and pages; ↖↘ hides the panes again
                 bar(nav == .hidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                     nav == .hidden ? "Show sections and pages" : "Hide side panes") { toggleNav() }
+                }
+                .padding(.leading, Space.on ? 14 : 0)
+                .spacePanel(cut: 10, lean: 16)
             }
             if editor.reading {
                 Button { withAnimation(.snappy) { editor.reading = false } } label: {
@@ -435,8 +441,8 @@ private struct TopBar: View {
                             Text(t.capitalized)
                                 .font(.system(size: 15, weight: tab == t ? .semibold : .regular))
                                 .foregroundStyle(tab == t ? Theme.onAccent : Theme.ink.opacity(0.88))
-                                .padding(.horizontal, 17).frame(height: 36)
-                                .background(Capsule().fill(tab == t ? Theme.accent : .clear))
+                                .padding(.horizontal, Space.on ? 14 : 17).frame(height: 36)
+                                .background { TabBack(on: tab == t) }
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -444,24 +450,46 @@ private struct TopBar: View {
                     }
                 }
                 .padding(3)
-                .background(Capsule().fill(Theme.chip))
+                .background {
+                    if Space.on {
+                        Capsule().fill(Space.screen)
+                            .overlay(Capsule().strokeBorder(Space.edge, lineWidth: 1.6))
+                            .background(Capsule().fill(Space.copperDark).padding(-3))
+                    } else {
+                        Capsule().fill(Theme.chip)
+                    }
+                }
             }
         }
         .padding(.horizontal, 8)
         .frame(height: 56)
-        .background(Theme.rib)
+        .background(PaneBack(color: Theme.rib))
     }
 
     private func bar(_ symbol: String, _ label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .regular))
-                .frame(width: 42, height: 42)
+                .frame(width: Space.on ? 38 : 42, height: 42)
                 .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.selb : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+/// Behind the name of the open tab: the accent, lit up in the space look.
+private struct TabBack: View {
+    let on: Bool
+    var body: some View {
+        if on && Space.on {
+            RoundedRectangle(cornerRadius: 10).fill(Theme.accent)
+                .overlay(RoundedRectangle(cornerRadius: 10).fill(LinearGradient(colors: [.white.opacity(0.12), .black.opacity(0.18)], startPoint: .top, endPoint: .bottom)))
+                .shadow(color: Theme.accent.opacity(0.65), radius: 6)
+        } else {
+            Capsule().fill(on ? Theme.accent : .clear)
+        }
     }
 }
 

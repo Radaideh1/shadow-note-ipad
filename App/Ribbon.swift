@@ -51,7 +51,9 @@ struct Ribbon: View {
             .disabled(!pageOpen && tab != "home" && tab != "insert")
         }
         .frame(height: 56)
-        .background(Theme.rib)
+        .spacePanel()
+        .spaceGap(.horizontal)
+        .background(PaneBack(color: Theme.rib))
         .onChange(of: picture) { _, item in
             guard let item else { return }
             Task {

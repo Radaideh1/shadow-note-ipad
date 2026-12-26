@@ -248,6 +248,51 @@ final class SmokeTests: XCTestCase {
         look("Dark")
     }
 
+    /// The space look: every part is there and works inside its frames.
+    func testSpaceLook() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch()
+        let page = app.staticTexts["Test page"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        page.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        func pick(_ look: String) {
+            app.buttons["View"].tap()
+            app.buttons["Theme"].tap()
+            let item = app.buttons[look].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.tap()
+            XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+            app.buttons["Draw"].tap()
+            sleep(1)
+        }
+        pick("Space station")
+        let finger = app.buttons["Finger draws"]
+        if !finger.isSelected { finger.tap() }
+        let start = Int((canvas.value as? String ?? "").prefix { $0.isNumber }) ?? 0
+        app.buttons["Pen 1"].tap()
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        expectation(for: NSPredicate(format: "value BEGINSWITH %@", "\(start + 1) strokes"), evaluatedWith: canvas)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(app.buttons["New section"].isHittable && app.buttons["New PDF page"].isHittable)
+        Self.shot(app, "space")
+        app.buttons["Show bags and books"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Test bag"].waitForExistence(timeout: 5))
+        Self.shot(app, "space-all")
+        app.staticTexts["Test page"].firstMatch.tap()
+        app.buttons["Hide side panes"].tap()
+        sleep(1)
+        Self.shot(app, "space-page")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        Self.shot(app, "space-portrait")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        pick("Dark")
+    }
+
     /// Templates like the web app: the library window (categories, search, remove and restore), placing one,
     /// choosing it to turn, move and delete it (with undo), keeping part of the page as your own, and light pages.
     func testTemplates() throws {
