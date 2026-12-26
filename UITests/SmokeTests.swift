@@ -755,8 +755,13 @@ final class SmokeTests: XCTestCase {
         // sections open and close with a tap: only tap it when its pages are not showing
         if !app.staticTexts["White table page"].firstMatch.waitForExistence(timeout: 5) { section.tap() }
         let titles = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'wrong: '"))
-        let page = app.staticTexts["Text checks passed"].firstMatch
-        if !page.waitForExistence(timeout: 8) { XCTFail("text checks: " + titles.allElementsBoundByIndex.map(\.label).joined(separator: " | ")); return }
+        // (what went wrong there is reported at the end, after the pictures)
+        var page = app.staticTexts["Text checks passed"].firstMatch
+        var wrong: String?
+        if !page.waitForExistence(timeout: 8) {
+            page = titles.firstMatch
+            wrong = page.exists ? page.label : "no result"
+        }
         app.staticTexts["White table page"].firstMatch.tap()
         let canvas = app.otherElements["pageCanvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
@@ -812,6 +817,7 @@ final class SmokeTests: XCTestCase {
         sleep(1)
         XCTAssertEqual(box.value as? String, "g", "Tab after the last cell makes a row")
         Self.shot(app, "table-new")
+        XCTAssertNil(wrong, "text checks")
     }
 
     /// An answer from ChatGPT pasted on the page, and the equation window.

@@ -558,7 +558,7 @@ enum RichText {
                 s.enumerateAttribute(.snPid, in: content, options: []) { v, _, stop in
                     if let v = v as? String { pid = v; stop.pointee = true }
                 }
-            }
+            } else if content.location < ns.length { pid = a[.snPid] as? String } // an empty line keeps it in its line break
             if let p = pid, usedIds.contains(p) { pid = nil }
             if let p = pid { usedIds.insert(p) }
             if cell, all.count == 1, para == "div" { pid = nil } else if pid == nil, !cell { pid = newId() }
