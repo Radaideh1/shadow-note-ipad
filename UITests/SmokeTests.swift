@@ -747,6 +747,46 @@ final class SmokeTests: XCTestCase {
     }
 
     /// Tables and formulas: shown on dark and white pages, typed in, the Table tab, undo, a new table.
+    /// A picture among the words of a box: shown, selected, taken out of the text and brought back.
+    func testPictureInText() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch(["-uitest-pictures"])
+        let section = app.staticTexts["Picture week"].firstMatch
+        XCTAssertTrue(section.waitForExistence(timeout: 20))
+        if !app.staticTexts["Pictures"].firstMatch.waitForExistence(timeout: 5) { section.tap() }
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'A long title'")).firstMatch.tap()
+        let canvas = app.otherElements["pageCanvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        sleep(2)
+        Self.shot(app, "picture-dark")
+        app.staticTexts["Pictures"].firstMatch.tap()
+        sleep(2)
+        Self.shot(app, "picture-white")
+        app.buttons["Draw"].tap()
+        app.buttons["Type"].tap()
+        func at(_ x: Double, _ y: Double) -> XCUICoordinate { canvas.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)) }
+        // the words above it, then the picture: it stands at the right of its box
+        at(400, 145).tap()
+        let box = app.textViews["textBox"]
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        let f = box.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.maxX - 60, dy: f.minY + f.height / 2)).tap()
+        let out = app.buttons["Out of the text"]
+        XCTAssertTrue(out.waitForExistence(timeout: 5), "a tap selects the picture")
+        Self.shot(app, "picture-selected")
+        app.buttons["Middle"].tap()
+        sleep(1)
+        Self.shot(app, "picture-middle")
+        out.tap()
+        let into = app.buttons["Into the text"]
+        XCTAssertTrue(into.waitForExistence(timeout: 5), "it is a picture of the page now")
+        Self.shot(app, "picture-out")
+        app.buttons["Undo"].firstMatch.tap()
+        sleep(1)
+        XCTAssertFalse(into.exists, "Undo puts it back in its line")
+        Self.shot(app, "picture-undone")
+    }
+
     func testTables() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = Self.launch()

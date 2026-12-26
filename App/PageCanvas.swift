@@ -239,6 +239,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var pictureStart: PictureBox?
     private var livePicture: PictureBox?
     private var pickView: TemplatePickView?
+    /// the frame and buttons of the picture selected in a text
+    private var textPictureBox: PictureSelectionView?
+    /// what follows the finger while such a picture is moved, and the line that shows where it goes
+    private var pictureGhost: UIImageView?
+    private var dropLine: UIView?
+    private var ghostStart = CGRect.zero
     private var pictureTouchIsPencil = false
     private var headTitle = ""
     private var headCreated: Double = 0
@@ -359,6 +365,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         addGestureRecognizer(rulerPan)
         addGestureRecognizer(rulerTurn)
 
+        addInteraction(UIDropInteraction(delegate: self))
+
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         addInteraction(pencil)
@@ -425,7 +433,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let themeLight = PageTheme.paper.lightness > 0.5
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let start = CACurrentMediaTime()
-            let d = cached ?? store.loadDoc(id: id) ?? Doc(id: id, device: device)
+            let d = TextPictures.opened(cached ?? store.loadDoc(id: id) ?? Doc(id: id, device: device))
             let prepared = PreparedPage(d, auto: PageInk.auto(for: d.paper, themeLight: themeLight))
             Perf.note("open: read and prepare (background)", ms: (CACurrentMediaTime() - start) * 1000)
             DispatchQueue.main.async {
@@ -718,7 +726,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
             guard !reading, !titleEditing else { return false }
             let z = max(canvas.zoomScale, 0.01)
             let loc = g.location(in: canvas)
-            return PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(CGPoint(x: loc.x / z, y: loc.y / z))
+            return paper.titleRect.insetBy(dx: -6, dy: -8).contains(CGPoint(x: loc.x / z, y: loc.y / z))
         }
         if g === pictureTap {
             // pictures, templates, text and links are chosen with Type; with a pen, highlighter or eraser in hand
@@ -752,7 +760,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         let z = max(canvas.zoomScale, 0.01)
         let loc = g.location(in: canvas)
         let p = CGPoint(x: loc.x / z, y: loc.y / z)
-        let r = PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8)
+        let r = paper.titleRect.insetBy(dx: -6, dy: -8)
         NSLog("SNTitle: tap at page %.0f,%.0f zoom %.2f offset %.0f,%.0f hit %d", p.x, p.y, z, canvas.contentOffset.x, canvas.contentOffset.y, r.contains(p) ? 1 : 0)
         guard r.contains(p) else { return }
         // a dot the pen or finger just left on the title is taken away
@@ -785,7 +793,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     /// Where the title box goes on screen (this view's coordinates).
     private func titleFrame() -> CGRect {
         let z = canvas.zoomScale
-        let r = PaperView.titleRect(a4: titleOnA4)
+        let r = paper.titleRect
         let o = canvas.contentOffset
         return CGRect(x: r.minX * z - o.x, y: r.minY * z - o.y, width: r.width * z, height: 40 * z)
     }
@@ -1306,6 +1314,9 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         if let ink { d.strokes = ink }
         var p = d.paper
         p[key] = value
+        // what came with the page from OneNote gives way to what is chosen here
+        if key == "rule" { p.removeValue(forKey: "gap") }
+        if key == "color" { p.removeValue(forKey: "line") }
         d.raw["paper"] = .object(p)
         doc = d
         let g = PageGeometry(doc: d, isPDFPage: geometry?.isPDF ?? false)
@@ -1326,28 +1337,32 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
 
     /// Put a picture in the middle of what you are looking at, or where you pasted it.
     func insertPicture(_ data: Data, at spot: CGPoint? = nil) {
-        guard let d = doc, let image = UIImage(data: data) else { return }
-        let maxSide: CGFloat = 1600
-        let scale = min(1, maxSide / max(image.size.width, image.size.height))
-        let size = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
-        let small = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        let hasAlpha: Bool = {
-            guard let a = image.cgImage?.alphaInfo else { return false }
-            return a == .first || a == .last || a == .premultipliedFirst || a == .premultipliedLast
-        }()
-        guard let bytes = hasAlpha ? small.pngData() : small.jpegData(compressionQuality: 0.85) else { return }
-        let src = (hasAlpha ? "data:image/png;base64," : "data:image/jpeg;base64,") + bytes.base64EncodedString()
+        guard doc != nil, !reading, let record = PictureMaker.record(data) else { return }
+        // while you type it goes where the cursor is
+        if spot == nil, let b = textBox {
+            b.putPicture(record)
+            b.words.becomeFirstResponder()
+            return
+        }
+        addPicture(record, at: spot)
+    }
+
+    /// A new picture on the page by itself.
+    private func addPicture(_ record: JSON, at spot: CGPoint?) {
+        guard let d = doc, var item = record.object, let pid = record["id"]?.string else { return }
+        let size = CGSize(width: record["w"]?.double ?? 100, height: record["h"]?.double ?? 100)
         let z = max(canvas.zoomScale, 0.01)
         let visible = CGRect(x: canvas.contentOffset.x / z, y: canvas.contentOffset.y / z, width: canvas.bounds.width / z, height: canvas.bounds.height / z)
         let w = min(520, size.width, visible.width * 0.6)
         let h = w * size.height / size.width
         let mid = spot ?? CGPoint(x: visible.midX, y: visible.midY)
-        let pid = newId()
-        let item: JSON = .object(["id": .string(pid), "x": .number(Double(max(0, mid.x - w / 2).rounded())),
-                                  "y": .number(Double(max(0, mid.y - h / 2).rounded())), "w": .number(Double(w.rounded())),
-                                  "h": .number(Double(h.rounded())), "r": 0, "back": false, "src": .string(src)])
+        item["x"] = .number(Double(max(0, mid.x - w / 2).rounded()))
+        item["y"] = .number(Double(max(0, mid.y - h / 2).rounded()))
+        item["w"] = .number(Double(w.rounded()))
+        item["h"] = .number(Double(h.rounded()))
+        item["back"] = false
         let old = d.images
-        setImages(old + [item], undoTo: old, name: "Add picture")
+        setImages(old + [.object(item)], undoTo: old, name: "Add picture")
         saveNow()
         // ready to move: Type is the tool for pictures
         editor?.select(.type)
@@ -1488,11 +1503,11 @@ extension PageCanvasHost {
         return CGPoint(x: CGFloat(x) * z - o.x, y: CGFloat(y) * z - o.y)
     }
 
-    private func picture(_ id: String) -> JSON? { doc?.images.first { $0["id"]?.string == id } }
+    private func picture(_ id: String) -> JSON? { doc?.images.first { $0["id"]?.string == id && TextPictures.box($0) == nil } }
 
     /// The picture on top at this page point.
     func pictureAt(_ p: CGPoint) -> String? {
-        doc?.images.reversed().first { PictureBox($0).contains(Double(p.x), Double(p.y), slop: 2) }?["id"]?.string
+        doc?.images.reversed().first { TextPictures.box($0) == nil && PictureBox($0).contains(Double(p.x), Double(p.y), slop: 2) }?["id"]?.string
     }
 
     @objc fileprivate func pictureTapped(_ g: UITapGestureRecognizer) {
@@ -1504,7 +1519,7 @@ extension PageCanvasHost {
             endTextEdit()
         }
         if setup?.tool == .lasso {
-            if !PaperView.titleRect(a4: titleOnA4).contains(p) { lassoTapped(loc) }
+            if !paper.titleRect.contains(p) { lassoTapped(loc) }
             return
         }
         guard setup?.tool == .type else {
@@ -1519,7 +1534,7 @@ extension PageCanvasHost {
         if let id = pictureAt(p) { selectPicture(id); return }
         // the first tap outside a chosen thing lets it go; a tap on an empty place starts typing there
         if selectedPicture != nil || selectedBlock != nil { deselectPicture(); deselectBlock(); return }
-        if !PaperView.titleRect(a4: titleOnA4).insetBy(dx: -6, dy: -8).contains(p) { typeHere(p, html: nil) }
+        if !paper.titleRect.insetBy(dx: -6, dy: -8).contains(p) { typeHere(p, html: nil) }
     }
 
     /// Type, press and hold: choose the text or picture there, or the Paste menu on an empty place.
@@ -1617,6 +1632,7 @@ extension PageCanvasHost {
         guard let id = selectedPicture, let d = doc else { return }
         switch a {
         case .done: deselectPicture()
+        case .intoText: pictureIntoText(id)
         case .copy: if let o = picture(id) { copyPart(o, image: true) }
         case .cut:
             if let o = picture(id) { copyPart(o, image: true) }
@@ -1661,7 +1677,7 @@ extension PageCanvasHost {
         doc = d
         if rebuild { paper.rebuildImages(d) }
         if let sel = selectedPicture {
-            if images.contains(where: { $0["id"]?.string == sel }) { layoutSelection() } else { deselectPicture() }
+            if picture(sel) != nil { layoutSelection() } else { deselectPicture() }
         }
         markChanged()
     }
@@ -1750,7 +1766,7 @@ extension PageCanvasHost {
         deselectPicture()
         deselectBlock()
         // what is pasted goes in as a change, so Undo takes it out again
-        let b = BoxEditor(html: made ? "" : html, width: frame.width, light: lightText, direction: id == nil ? nextDirection : nil)
+        let b = BoxEditor(html: made ? "" : html, width: frame.width, look: look(of: id), direction: id == nil ? nextDirection : nil)
         nextDirection = nil
         b.pageId = pageId
         b.onSize = { [weak self, weak b] in
@@ -1759,7 +1775,7 @@ extension PageCanvasHost {
             self.editingFrame = f
             self.layoutTextBox()
         }
-        b.onState = { [weak self] in self?.updateTextState() }
+        b.onState = { [weak self] in self?.updateTextState(); self?.layoutTextPicture() }
         b.onCaret = { [weak self] in self?.keepCaretVisible() }
         b.onNotice = { [weak self] in self?.editor?.notice = $0 }
         b.onEquation = { [weak self] in self?.editor?.equation = $0 }
@@ -1778,6 +1794,7 @@ extension PageCanvasHost {
         if made { b.fill(html: html) } else if let tapAt {
             let p = b.convert(tapAt, from: self)
             b.go(b.layout.spot(at: p), .at(p))
+            if let x = b.picture(at: p) { b.pick(x.id) }
         }
         editor?.activate(self)
         updateTextState()
@@ -1795,6 +1812,8 @@ extension PageCanvasHost {
         b.words.delegate = nil
         b.words.resignFirstResponder()
         b.removeFromSuperview()
+        textPictureBox?.isHidden = true
+        endPictureDrag()
         paper.hideBlock(nil)
         if isActive, editor?.text.editing == true { editor?.text = TextState() }
         if editor?.painting == true { editor?.painting = false }
@@ -1839,22 +1858,38 @@ extension PageCanvasHost {
 
     /// The page's text boxes, with undo and redo (on the same Undo as the ink).
     func setBlocks(_ blocks: [JSON], undoTo old: [JSON], name: String) {
+        guard let d = doc else { return }
+        // the pictures in the texts come and go with them
+        let images = TextPictures.synced(d.images, blocks: blocks) { TextPictureStore.record($0) }
+        setPage(PageParts(blocks: blocks, images: images), undoTo: PageParts(blocks: old, images: d.images), name: name)
+    }
+
+    struct PageParts { var blocks: [JSON], images: [JSON] }
+
+    /// Text boxes and pictures changed together: one step.
+    func setPage(_ new: PageParts, undoTo old: PageParts, name: String) {
         guard var d = doc else { return }
         if let um = canvas.undoManager {
             um.registerUndo(withTarget: self) { h in
                 h.endTextEdit()
-                h.setBlocks(old, undoTo: blocks, name: name)
+                h.setPage(old, undoTo: new, name: name)
             }
             um.setActionName(name)
         }
+        let blocks = new.blocks
         d.raw["blocks"] = .array(blocks)
+        d.raw["images"] = .array(new.images)
         defer {
             if let sel = selectedBlock {
                 if blocks.contains(where: { $0["id"]?.string == sel }) { layoutBlockBox() } else { deselectBlock() }
             }
         }
-        doc = d
         paper.rebuildText(d)
+        // versions that do not know `in` show a picture of the text at the same place
+        d.raw["images"] = .array(TextPictures.placed(new.images, at: paper.textPictures))
+        doc = d
+        if new.images != old.images { paper.rebuildImages(d) }
+        if let sel = selectedPicture { if picture(sel) != nil { layoutSelection() } else { deselectPicture() } }
         markChanged()
     }
 
@@ -1924,6 +1959,7 @@ extension PageCanvasHost {
         b.transform = CGAffineTransform(scaleX: z, y: z)
         b.center = screenPoint(Double(f.midX), Double(f.midY))
         b.setZoom(z, sharpen: sharpen)
+        layoutTextPicture()
     }
 
     @objc fileprivate func keyboardChanged(_ n: Notification) {
@@ -2118,5 +2154,259 @@ extension PageCanvasHost {
         saveNow()
         selectBlock(id)
         editor?.notice = "Link added — drag it where you want it, then tap ✓"
+    }
+}
+
+// MARK: - pictures among the words of a box: size, side, to another line or box, out to the page and back
+
+extension PageCanvasHost: UIDropInteractionDelegate {
+    private func look(of id: String?) -> BoxLook { BoxLook(light: lightText, block: id.flatMap(block)) }
+
+    /// The frame around the picture selected in the box you type in.
+    private func layoutTextPicture() {
+        guard let b = textBox, !reading, let p = b.picked else { textPictureBox?.isHidden = true; return }
+        let v = textPictureBox ?? {
+            let v = PictureSelectionView()
+            v.kind = .inText
+            v.accessibilityIdentifier = "textPicture"
+            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            v.onAction = { [weak self] a in self?.textPictureAction(a) }
+            v.onDrag = { [weak self] kind, a, b, state in self?.textPictureDragged(kind, from: a, to: b, state: state) }
+            addSubview(v)
+            textPictureBox = v
+            return v
+        }()
+        v.frame = bounds
+        if v.isHidden { v.isHidden = false }
+        bringSubviewToFront(v)
+        let r = convert(p.rect, from: b)
+        v.show(corners: [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)],
+               knob: .zero, locked: false)
+    }
+
+    private func textPictureAction(_ a: PictureSelectionView.Action) {
+        guard let b = textBox, let p = b.picked else { return }
+        switch a {
+        case .align(let side): b.format(.align(side))
+        case .outOfText:
+            let r = b.convert(p.rect, to: self)
+            takeOut(at: pagePoint(r.origin))
+        case .copy:
+            b.copySelection(cut: false)
+            editor?.notice = "Copied"
+        case .cut:
+            b.copySelection(cut: false)
+            b.deletePicked()
+        case .delete: b.deletePicked()
+        default: break
+        }
+    }
+
+    private func textPictureDragged(_ kind: PictureSelectionView.Drag, from a: CGPoint, to p: CGPoint, state: UIGestureRecognizer.State) {
+        guard let b = textBox, let x = b.picked else { endPictureDrag(); return }
+        if case .corner(let c) = kind {
+            let z = max(canvas.zoomScale, 0.01)
+            b.sizePicked(corner: c, dx: (p.x - a.x) / z, dy: (p.y - a.y) / z, state: state)
+            return
+        }
+        switch state {
+        case .began, .changed:
+            if pictureGhost == nil {
+                ghostStart = convert(x.rect, from: b)
+                let g = UIImageView(frame: ghostStart)
+                g.image = TextPictureStore.source(x.tag.id).flatMap { SVGImage.isSVGDataURL($0) ? nil : PictureCache.image($0) }
+                if g.image == nil { g.backgroundColor = UIColor(Theme.accent).withAlphaComponent(0.25) }
+                g.alpha = 0.55
+                addSubview(g)
+                pictureGhost = g
+            }
+            pictureGhost?.frame = ghostStart.offsetBy(dx: p.x - a.x, dy: p.y - a.y)
+            showDrop(at: p)
+        case .ended:
+            let from = pagePoint(CGPoint(x: ghostStart.minX + p.x - a.x, y: ghostStart.minY + p.y - a.y))
+            endPictureDrag()
+            switch dropBox(at: p) {
+            case .open: b.movePicked(to: b.convert(p, from: self))
+            case .other(let id): move(to: id, at: pagePoint(p))
+            case .none: takeOut(at: from)
+            }
+        default: endPictureDrag()
+        }
+    }
+
+    private func endPictureDrag() {
+        pictureGhost?.removeFromSuperview()
+        pictureGhost = nil
+        dropLine?.removeFromSuperview()
+        dropLine = nil
+    }
+
+    private enum DropBox { case open, other(String), none }
+
+    /// The text box something dropped here goes into.
+    private func dropBox(at p: CGPoint) -> DropBox {
+        let q = pagePoint(p)
+        if let f = editingFrame, f.insetBy(dx: -6, dy: -6).contains(q) { return .open }
+        if let id = paper.blockAt(q), id != editingBlock, !paper.isPin(id), !blockLocked(id), let html = block(id)?["html"]?.string, RichText.canEdit(html) { return .other(id) }
+        return .none
+    }
+
+    /// Show between which lines it would go.
+    private func showDrop(at p: CGPoint) {
+        var r: CGRect?
+        switch dropBox(at: p) {
+        case .open: if let b = textBox { r = convert(b.gap(at: b.convert(p, from: self)).mark, from: b) }
+        case .other(let id):
+            if let m = paper.gap(in: id, at: pagePoint(p)) {
+                let a = screenPoint(Double(m.minX), Double(m.minY)), z = screenPoint(Double(m.maxX), Double(m.minY))
+                r = CGRect(x: a.x, y: a.y, width: z.x - a.x, height: 0)
+            }
+        case .none: break
+        }
+        guard let r else { dropLine?.removeFromSuperview(); dropLine = nil; return }
+        let l = dropLine ?? {
+            let l = UIView()
+            l.backgroundColor = UIColor(Theme.accent)
+            l.layer.cornerRadius = 1.5
+            l.isUserInteractionEnabled = false
+            addSubview(l)
+            dropLine = l
+            return l
+        }()
+        l.frame = CGRect(x: r.minX, y: r.minY - 1.5, width: r.width, height: 3)
+        bringSubviewToFront(l)
+    }
+
+    private func html(of id: String) -> String { block(id)?["html"]?.string ?? "" }
+    private func width(of id: String) -> CGFloat { CGFloat(max(60, block(id)?["w"]?.double ?? 300)) }
+
+    /// A box changed without being opened: its new HTML and width ("" when nothing is left).
+    private func changed(_ id: String, _ f: (BoxEditor) -> Void) -> (html: String, width: CGFloat) {
+        let b = BoxEditor(html: html(of: id), width: width(of: id), look: look(of: id), direction: nil)
+        f(b)
+        return (b.finish(), b.width)
+    }
+
+    private func put(_ new: (html: String, width: CGFloat), in id: String, _ blocks: inout [JSON]) {
+        guard let i = blocks.firstIndex(where: { $0["id"]?.string == id }), var m = blocks[i].object else { return }
+        if new.html.isEmpty { blocks.remove(at: i); return }
+        m["html"] = .string(new.html)
+        if abs(max(60, m["w"]?.double ?? 300) - Double(new.width)) > 0.6 { m["w"] = .number(Double(new.width.rounded())) }
+        blocks[i] = .object(m)
+    }
+
+    /// The selected picture of the open box out to the page (its top left corner goes to `at`): one step for the page.
+    private func takeOut(at: CGPoint) {
+        guard let b = textBox, let from = editingBlock, let p = b.picked else { return }
+        let id = p.tag.id, size = p.rect.size
+        endTextEdit() // what was typed is a step of its own
+        guard let d = doc, block(from) != nil, var m = (d.images.first { $0["id"]?.string == id } ?? TextPictureStore.record(id))?.object else { return }
+        let was = PageParts(blocks: d.blocks, images: d.images)
+        var blocks = d.blocks
+        put(changed(from) { $0.pick(id); $0.deletePicked() }, in: from, &blocks)
+        m.removeValue(forKey: "in")
+        m["x"] = .number(Double(max(0, at.x)).rounded())
+        m["y"] = .number(Double(max(0, at.y)).rounded())
+        m["w"] = .number(max(1, Double(size.width).rounded()))
+        m["h"] = .number(max(1, Double(size.height).rounded()))
+        m["r"] = 0
+        setPage(PageParts(blocks: blocks, images: d.images.filter { $0["id"]?.string != id } + [.object(m)]), undoTo: was, name: "Move picture")
+        saveNow()
+        editor?.select(.type)
+        selectPicture(id)
+    }
+
+    /// The selected picture of the open box to another box.
+    private func move(to box: String, at p: CGPoint) {
+        guard let b = textBox, let from = editingBlock, let x = b.picked, let f = blockFrame(box) else { return }
+        let align = b.pickedAlign, id = x.tag.id
+        endTextEdit()
+        guard let d = doc, block(from) != nil, block(box) != nil else { return }
+        let was = PageParts(blocks: d.blocks, images: d.images)
+        var blocks = d.blocks
+        let into = changed(box) { $0.setPicture(x.tag, at: CGPoint(x: p.x - f.minX, y: p.y - f.minY), align: align) }
+        put(changed(from) { $0.pick(id); $0.deletePicked() }, in: from, &blocks)
+        put(into, in: box, &blocks)
+        setPage(PageParts(blocks: blocks, images: inside(d.images, id, box)), undoTo: was, name: "Move picture")
+        saveNow()
+        open(box, picked: id)
+    }
+
+    /// The records with this one standing in a box.
+    private func inside(_ images: [JSON], _ id: String, _ box: String) -> [JSON] {
+        images.map { o in
+            guard o["id"]?.string == id, var m = o.object else { return o }
+            for k in ["lock", "back"] { m.removeValue(forKey: k) }
+            m["in"] = .string(box)
+            m["r"] = 0
+            return .object(m)
+        }
+    }
+
+    private func open(_ box: String, picked id: String) {
+        guard let f = blockFrame(box) else { return }
+        beginTextEdit(id: box, html: html(of: box), frame: f, tapAt: nil)
+        textBox?.pick(id)
+    }
+
+    /// "Into the text": into the box it covers most, else into a new box in its place.
+    private func pictureIntoText(_ id: String) {
+        guard let d = doc, let o = picture(id), !reading else { return }
+        let c = PictureBox(o).corners
+        let xs = c.map { $0.0 }, ys = c.map { $0.1 }
+        let r = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+        var box: (id: String, frame: CGRect)?, most: CGFloat = 0
+        for (bid, f) in paper.blockFrames where !paper.isPin(bid) && !blockLocked(bid) && RichText.canEdit(html(of: bid)) {
+            let both = f.insetBy(dx: -12, dy: -12).intersection(r)
+            if !both.isNull, both.width * both.height > most { most = both.width * both.height; box = (bid, f) }
+        }
+        let tag = TextPictures.Tag(id: id, w: max(1, o["w"]?.double ?? 100), h: max(1, o["h"]?.double ?? 100))
+        TextPictureStore.remember(o)
+        let was = PageParts(blocks: d.blocks, images: d.images)
+        var blocks = d.blocks
+        let into: String
+        if let box {
+            into = box.id
+            let at = CGPoint(x: min(max(r.midX - box.frame.minX, 1), box.frame.width - 1), y: min(max(r.minY - box.frame.minY, 1), box.frame.height - 1))
+            put(changed(into) { $0.setPicture(tag, at: at, align: nil) }, in: into, &blocks)
+        } else {
+            into = newId()
+            blocks.append(.object(["id": .string(into), "x": .number(Double(max(0, r.minX)).rounded()), "y": .number(Double(max(0, r.minY)).rounded()),
+                                   "w": .number(max(460, tag.w).rounded()), "html": .string("<div dir=\"ltr\">" + tag.html + "</div><div dir=\"auto\"><br></div>")]))
+        }
+        deselectPicture()
+        setPage(PageParts(blocks: blocks, images: inside(d.images, id, into)), undoTo: was, name: "Into the text")
+        saveNow()
+        open(into, picked: id)
+    }
+
+    // MARK: dropped from another app
+
+    func dropInteraction(_ i: UIDropInteraction, canHandle s: UIDropSession) -> Bool { !reading && doc != nil && s.canLoadObjects(ofClass: UIImage.self) }
+
+    func dropInteraction(_ i: UIDropInteraction, sessionDidUpdate s: UIDropSession) -> UIDropProposal {
+        showDrop(at: s.location(in: self))
+        return UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ i: UIDropInteraction, sessionDidExit s: UIDropSession) { endPictureDrag() }
+    func dropInteraction(_ i: UIDropInteraction, sessionDidEnd s: UIDropSession) { endPictureDrag() }
+
+    func dropInteraction(_ i: UIDropInteraction, performDrop s: UIDropSession) {
+        let at = s.location(in: self)
+        let page = pageId
+        endPictureDrag()
+        _ = s.loadObjects(ofClass: UIImage.self) { [weak self] found in
+            guard let self, self.pageId == page else { return }
+            for case let image as UIImage in found {
+                guard let r = PictureMaker.record(image) else { continue }
+                switch self.dropBox(at: at) {
+                case .open: break
+                case .other(let id): self.editBlock(id, tapAt: nil)
+                case .none: self.addPicture(r, at: self.pagePoint(at)); continue
+                }
+                if let b = self.textBox { b.dropPicture(r, at: b.convert(at, from: self)) }
+            }
+        }
     }
 }

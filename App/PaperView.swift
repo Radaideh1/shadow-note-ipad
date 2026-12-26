@@ -43,7 +43,14 @@ final class PaperView: UIView {
     private var headViews: [UIView] = []
 
     /// Where the title sits on the board (page units), and the part you tap to edit it.
-    static func titleRect(a4: Bool) -> CGRect { a4 ? CGRect(x: 104, y: 56, width: 560, height: 44) : CGRect(x: 64, y: 22, width: 560, height: 44) }
+    var titleRect: CGRect {
+        var r = Self.titlePlace(a4: head?.a4 ?? false)
+        r.size.height = titleHeight + 6
+        return r
+    }
+    /// a long title takes several lines
+    private var titleHeight: CGFloat = 38
+    static func titlePlace(a4: Bool) -> CGRect { a4 ? CGRect(x: 104, y: 56, width: 560, height: 44) : CGRect(x: 64, y: 22, width: 560, height: 44) }
 
     /// Highlighters: one even, see-through layer under the text and the ink (drawn in tiles, see `HighlightLayerView`).
     let highlightView = HighlightLayerView()
@@ -114,7 +121,7 @@ final class PaperView: UIView {
         headViews.removeAll()
         labels.removeAll { l in !subviews.contains(l) }
         guard let h = head, printStyle == nil else { return }
-        let r = Self.titleRect(a4: h.a4)
+        let r = Self.titlePlace(a4: h.a4)
         let ink: UIColor = lightPage ? UIColor(rgb: 0x1d1d1f) : UIColor(rgb: 0xeeeef0)
         let mute: UIColor = lightPage ? UIColor(rgb: 0x6e6e73) : UIColor(rgb: 0x8e8e94)
         let t = UILabel(frame: CGRect(x: r.minX, y: r.minY, width: r.width, height: 38))
@@ -122,10 +129,13 @@ final class PaperView: UIView {
         t.text = h.title.isEmpty ? "Untitled page" : h.title
         t.textColor = h.title.isEmpty ? mute.withAlphaComponent(0.7) : ink
         t.textAlignment = .natural
-        t.lineBreakMode = .byTruncatingTail
-        let line = UIView(frame: CGRect(x: r.minX, y: r.minY + 44, width: r.width, height: 1.5))
+        t.lineBreakMode = .byWordWrapping
+        t.numberOfLines = 0
+        titleHeight = max(38, ceil(t.sizeThatFits(CGSize(width: r.width, height: .greatestFiniteMagnitude)).height))
+        t.frame.size.height = titleHeight
+        let line = UIView(frame: CGRect(x: r.minX, y: r.minY + titleHeight + 6, width: r.width, height: 1.5))
         line.backgroundColor = lightPage ? UIColor.black.withAlphaComponent(0.14) : UIColor.white.withAlphaComponent(0.16)
-        let d = UILabel(frame: CGRect(x: r.minX, y: r.minY + 52, width: r.width, height: 18))
+        let d = UILabel(frame: CGRect(x: r.minX, y: r.minY + titleHeight + 14, width: r.width, height: 18))
         d.font = .systemFont(ofSize: 13)
         d.textColor = mute
         d.text = h.date
@@ -166,9 +176,9 @@ final class PaperView: UIView {
     private func addRules(doc: Doc, geometry g: PageGeometry) {
         let rule = Paper.rule(doc.paper["rule"]?.string)
         guard rule.kind != .none else { return }
-        let (r, gr, b, a) = Paper.ruleColor(doc.paper["color"]?.string)
-        let col = UIColor(red: CGFloat(r), green: CGFloat(gr), blue: CGFloat(b), alpha: CGFloat(a)).cgColor
-        let sp = CGFloat(rule.spacing), W = CGFloat(g.width), H = CGFloat(g.height)
+        let page: UIColor = printStyle?.white == true ? .white : doc.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
+        let col = PaperLinesView.ruleColor(doc.paper, page: page).cgColor
+        let sp = CGFloat(Paper.spacing(doc.paper)), W = CGFloat(g.width), H = CGFloat(g.height)
         let path = CGMutablePath()
         let shape = CAShapeLayer()
         shape.fillColor = nil
@@ -212,7 +222,7 @@ final class PaperView: UIView {
     private func addImages(_ doc: Doc) {
         imageLayer.subviews.forEach { $0.removeFromSuperview() }
         imageViews.removeAll()
-        for o in doc.images {
+        for o in doc.images where TextPictures.box(o) == nil { // the text draws those among its words
             guard let src = o["src"]?.string else { continue }
             let b = PictureBox(o)
             let frame = CGRect(x: b.x, y: b.y, width: b.w, height: b.h)
@@ -282,6 +292,7 @@ final class PaperView: UIView {
     private var pinViews: [String: PinView] = [:]
 
     private func addText(_ doc: Doc) {
+        TextPictureStore.learn(doc)
         textParts.removeAll()
         blockFrames.removeAll()
         blockViews.removeAll()
@@ -301,7 +312,7 @@ final class PaperView: UIView {
                 continue
             }
             let v = BoxContentView()
-            let l = BoxLayout(HTML.parts(html), width: w, look: BoxLook(light: lightPage, white: printStyle?.white == true))
+            let l = BoxLayout(HTML.parts(html), width: w, look: BoxLook(light: lightPage, white: printStyle?.white == true, block: b))
             v.show(l)
             v.frame.origin = CGPoint(x: x, y: y)
             addSubview(v)
@@ -328,6 +339,23 @@ final class PaperView: UIView {
     func hideBlock(_ id: String?) {
         hiddenBlock = id
         for (bid, v) in blockViews { v.isHidden = bid == id }
+    }
+
+    /// Where the pictures among the words are on the page.
+    var textPictures: [String: PictureBox] {
+        var out: [String: PictureBox] = [:]
+        for v in textViews {
+            for p in v.layout?.pictures ?? [] {
+                out[p.id] = PictureBox(x: Double(v.frame.minX + p.rect.minX), y: Double(v.frame.minY + p.rect.minY), w: Double(p.rect.width), h: Double(p.rect.height))
+            }
+        }
+        return out
+    }
+
+    /// Between which two lines of a box something dropped here goes: the line that shows it, on the page.
+    func gap(in id: String, at p: CGPoint) -> CGRect? {
+        guard let v = blockViews[id], let l = v.layout else { return nil }
+        return l.gap(at: CGPoint(x: p.x - v.frame.minX, y: p.y - v.frame.minY)).mark.offsetBy(dx: v.frame.minX, dy: v.frame.minY)
     }
 
     private var nearText: CGRect?
@@ -361,7 +389,7 @@ final class PaperView: UIView {
             return pin.frame
         }
         guard let v = blockViews[id], let html = blockHTML[id] else { return f }
-        if v.bounds.width != f.width { v.show(BoxLayout(HTML.parts(html), width: f.width, look: BoxLook(light: lightPage))) }
+        if v.bounds.width != f.width { v.show(BoxLayout(HTML.parts(html), width: f.width, look: v.layout?.look ?? BoxLook(light: lightPage))) }
         v.frame.origin = f.origin
         return v.frame
     }

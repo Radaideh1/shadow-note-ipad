@@ -16,10 +16,12 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
         case cut, copy, paste, duplicate
         /// a colour (`#rrggbb` or `auto`), a thickness (its place in `PenSizes`)
         case color(String), size(Int)
+        /// a picture becomes part of a text, or leaves it; where it stands on its line there
+        case intoText, outOfText, align(String)
     }
     enum Drag: Equatable { case move, corner(Int), rotate }
     /// a picture and ink turn; a text box only moves and gets wider or narrower; a link pin only moves
-    enum Kind { case picture, text, pin, ink
+    enum Kind { case picture, text, pin, ink, inText
         var turns: Bool { self == .picture || self == .ink }
     }
     /// the colours in the ink's colour menu (your pens' colours)
@@ -138,6 +140,16 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
     private func buildBar() {
         bar.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if kind == .ink { buildInkBar(); return }
+        if kind == .inText {
+            bar.addArrangedSubview(button("text.alignleft", label: "Left", action: .align("left")))
+            bar.addArrangedSubview(button("text.aligncenter", label: "Middle", action: .align("center")))
+            bar.addArrangedSubview(button("text.alignright", label: "Right", action: .align("right")))
+            bar.addArrangedSubview(button(nil, text: "Out of the text", label: "Out of the text", action: .outOfText))
+            bar.addArrangedSubview(button("scissors", label: "Cut", action: .cut))
+            bar.addArrangedSubview(button("doc.on.doc", label: "Copy", action: .copy))
+            bar.addArrangedSubview(button("trash", label: "Delete picture", action: .delete, danger: true))
+            return
+        }
         if kind != .picture {
             if kind == .pin { bar.addArrangedSubview(button("arrow.up.right", text: " Open", label: "Open link", action: .open)) }
             if locked {
@@ -158,6 +170,7 @@ final class PictureSelectionView: UIView, UIGestureRecognizerDelegate {
             bar.addArrangedSubview(button("rotate.left", label: "Rotate left", action: .rotateLeft))
             bar.addArrangedSubview(button("rotate.right", label: "Rotate right", action: .rotateRight))
             bar.addArrangedSubview(button(nil, text: "0°", label: "Straighten", action: .straighten))
+            bar.addArrangedSubview(button(nil, text: "Into the text", label: "Into the text", action: .intoText))
             bar.addArrangedSubview(button("scissors", label: "Cut", action: .cut))
             bar.addArrangedSubview(button("doc.on.doc", label: "Copy", action: .copy))
             bar.addArrangedSubview(button("lock", label: "Lock picture", action: .lock))

@@ -32,6 +32,11 @@ final class MathLayoutManager: NSLayoutManager {
         guard let text = textStorage, let ctx = UIGraphicsGetCurrentContext() else { return }
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
         text.enumerateAttribute(.attachment, in: chars, options: []) { v, r, _ in
+            if let p = v as? PictureAttachment {
+                let ink = text.attribute(.foregroundColor, at: r.location, effectiveRange: nil) as? UIColor ?? RichText.ink
+                p.draw(in: attachmentRect(at: r.location).offsetBy(dx: origin.x, dy: origin.y), ink: ink, ctx: ctx)
+                return
+            }
             guard let m = v as? MathAttachment else { return }
             let g = glyphIndexForCharacter(at: r.location)
             let line = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
@@ -53,11 +58,11 @@ final class MathLayoutManager: NSLayoutManager {
 @MainActor
 final class TextPiece {
     let storage: NSTextStorage
-    private let manager = MathLayoutManager()
+    let manager = MathLayoutManager()
     private let container: NSTextContainer
     let height: CGFloat
 
-    init(_ text: NSAttributedString, width: CGFloat) {
+    init(_ text: NSAttributedString, width: CGFloat, least: CGFloat = 28) {
         storage = NSTextStorage(attributedString: text)
         container = NSTextContainer(size: CGSize(width: max(8, width), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -65,7 +70,7 @@ final class TextPiece {
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
-        height = max(28, ceil(max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)))
+        height = max(least, ceil(max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)))
     }
 
     func draw(at p: CGPoint) {
@@ -88,7 +93,7 @@ final class TextPiece {
     static func make(_ html: String, width: CGFloat, look: BoxLook, place: RichText.Place = RichText.Place()) -> TextPiece {
         let key = look.key(place) + "\(Int(width * 4))|" + html as NSString
         if let p = pieces.object(forKey: key) { return p }
-        let p = TextPiece(look.text(html, place), width: width)
+        let p = TextPiece(look.text(html, place), width: width, least: look.floor)
         pieces.setObject(p, forKey: key)
         return p
     }
@@ -110,6 +115,7 @@ final class TextPiece {
         }
         text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length), options: []) { v, _, _ in
             if let m = v as? MathAttachment { least = max(least, m.formula.width + 4) }
+            if let p = v as? PictureAttachment { least = max(least, min(160, p.size.width + 4)) }
         }
         let out = CGSize(width: min(least, 240, most), height: most)
         needs.setObject(NSValue(cgSize: out), forKey: key)
@@ -121,10 +127,24 @@ final class TextPiece {
 struct BoxLook: Equatable {
     var light: Bool
     var white = false
+    /// of a box from OneNote (`fs`, `lh`): the size of letters that have none, the least line height (0: as the font has it)
+    var size: Double?, least: Double?
 
-    func key(_ p: RichText.Place) -> String { (light ? "L" : "D") + (white ? "w" : "") + (p.head ? "h" + ThemeStore.shared.accentHex : "") + (p.right ? "r" : "") }
+    init(light: Bool, white: Bool = false, block: JSON? = nil) {
+        self.light = light
+        self.white = white
+        if let v = block?["fs"]?.double, v >= 6, v <= 200 { size = v }
+        if let v = block?["lh"]?.double { least = min(max(v, 0), 200) }
+    }
+
+    /// No text is lower than this.
+    var floor: CGFloat { least.map { max(8, CGFloat($0)) } ?? 28 }
+    func place(head: Bool = false, right: Bool = false) -> RichText.Place { RichText.Place(head: head, right: right, size: size, least: least) }
+
+    func key(_ p: RichText.Place) -> String { sizes + (light ? "L" : "D") + (white ? "w" : "") + (p.head ? "h" + ThemeStore.shared.accentHex : "") + (p.right ? "r" : "") }
+    private var sizes: String { RichText.sizeKey(RichText.Place(size: size, least: least)) }
     @MainActor func text(_ html: String, _ place: RichText.Place) -> NSAttributedString {
-        let t = RichText.attributed(html, lightPage: light, place: place)
+        let t = RichText.attributed(html, lightPage: light, place: self.place(head: place.head, right: place.right))
         return white ? PaperView.forWhitePaper(t) : t
     }
     var line: UIColor { (light || white ? UIColor(rgb: 0x6e6e73) : UIColor(rgb: 0x8e8e94)).withAlphaComponent(0.67) }
@@ -155,7 +175,7 @@ final class TableLayout {
             widths = sum > 0 ? fixed.map { $0 * width / sum } : fixed
         } else if t.shares.count == t.cols { widths = t.shares.map { CGFloat($0) * width / 100 } } else { widths = Self.fit(t, width: width, look: look) }
 
-        var need = [CGFloat](repeating: 28 + 2 * Self.pad, count: t.rows)
+        var need = [CGFloat](repeating: look.floor + 2 * Self.pad, count: t.rows)
         var heights: [CGFloat] = []
         for (i, c) in t.cells.enumerated() {
             let w = widths[c.col..<min(t.cols, c.col + c.cols)].reduce(0, +) - 2 * Self.pad
@@ -264,7 +284,7 @@ final class BoxLayout {
                 y += l.height + (i + 1 < parts.count ? Self.gap : 1)
             }
         }
-        height = max(28, ceil(y))
+        height = max(look.floor, ceil(y))
     }
 
     func table(_ part: Int) -> (layout: TableLayout, frame: CGRect)? {
@@ -279,6 +299,30 @@ final class BoxLayout {
         return t.layout.frames[c].offsetBy(dx: t.frame.minX, dy: t.frame.minY).insetBy(dx: TableLayout.pad, dy: TableLayout.pad)
     }
 
+    /// The text laid out in a place (nil: it is being typed in, or empty).
+    func text(_ s: BoxSpot) -> TextPiece? {
+        guard pieces.indices.contains(s.part) else { return nil }
+        switch pieces[s.part].piece {
+        case .text(let t): return t
+        case .table(let t): return s.cell.flatMap { t.pieces.indices.contains($0) ? t.pieces[$0] : nil }
+        }
+    }
+
+    /// The pictures in it and where they stand (not those of the place being typed in).
+    var pictures: [(id: String, spot: BoxSpot, rect: CGRect)] {
+        var out: [(id: String, spot: BoxSpot, rect: CGRect)] = []
+        for (i, p) in pieces.enumerated() {
+            var spots = [BoxSpot(part: i, cell: nil)]
+            if case .table(let t) = p.piece { spots = t.pieces.indices.map { BoxSpot(part: i, cell: $0) } }
+            for s in spots {
+                guard let t = text(s) else { continue }
+                let f = frame(s)
+                for x in t.manager.pictureRects { out.append((x.id, s, x.rect.offsetBy(dx: f.minX, dy: f.minY))) }
+            }
+        }
+        return out
+    }
+
     /// The place nearest to a point.
     func spot(at p: CGPoint) -> BoxSpot {
         var best = 0
@@ -286,6 +330,14 @@ final class BoxLayout {
         guard let t = table(best) else { return BoxSpot(part: best, cell: nil) }
         let q = CGPoint(x: min(max(p.x - t.frame.minX, 1), t.frame.width - 1), y: min(max(p.y - t.frame.minY, 1), t.frame.height - 1))
         return BoxSpot(part: best, cell: t.layout.frames.firstIndex { $0.contains(q) } ?? 0)
+    }
+
+    /// Between which two lines something dropped at `p` goes. `live`: the place being typed in, and its layout.
+    func gap(at p: CGPoint, live: BoxSpot? = nil, _ manager: NSLayoutManager? = nil) -> (spot: BoxSpot, line: Int, after: Bool, mark: CGRect) {
+        let s = spot(at: p), f = frame(s)
+        guard let m = s == live ? manager : text(s)?.manager else { return (s, 0, false, CGRect(x: f.minX, y: f.minY, width: f.width, height: 0)) }
+        let g = m.gap(at: p.y - f.minY)
+        return (s, g.line, g.after, CGRect(x: f.minX, y: f.minY + g.y, width: f.width, height: 0))
     }
 
     func draw(in ctx: CGContext, clip: CGRect, editing: Bool = false) {

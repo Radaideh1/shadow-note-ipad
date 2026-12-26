@@ -110,6 +110,18 @@ final class LibraryModel {
         }
         if ProcessInfo.processInfo.arguments.contains("-uitest-chat") { UIPasteboard.general.string = TextSelfCheck.chat }
 
+        // a picture among the words, as the PC version saves it
+        if ProcessInfo.processInfo.arguments.contains("-uitest-pictures"), let sec = try? lib.add(.section, under: book.id, title: "Picture week") {
+            for (title, bg) in [("A long title that does not fit on one line of the page and goes on below", JSON.null), ("Pictures", "#ffffff")] {
+                guard let p = try? lib.add(.page, under: sec.id, title: title), var d = lib.doc(p.id) else { continue }
+                let made = TextSelfCheck.picturePage(TextSelfCheck.picture)
+                d.raw["paper"] = .object(["rule": "lines-college", "gap": 23.5, "line": "#d0d0d8", "color": "blue", "a4": false, "orient": "p", "margin": true, "bg": bg])
+                d.raw["blocks"] = .array(made.blocks)
+                d.raw["images"] = .array(made.images)
+                try? lib.saveLocal(d)
+            }
+        }
+
         // more bags and books, to be dragged about
         if ProcessInfo.processInfo.arguments.contains("-uitest-tree") {
             _ = try? lib.add(.group, under: bag.id, title: "Exams")

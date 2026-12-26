@@ -39,6 +39,13 @@ extension NSAttributedString.Key {
     /// in a header cell (bold, in the look's colour; never saved), and in a table that runs from the right
     static let snHead = NSAttributedString.Key("snHead")
     static let snCellRight = NSAttributedString.Key("snCellRight")
+    /// a picture among the words: its record's id (on one U+FFFC) and the size its tag says, as Doubles
+    static let snPic = NSAttributedString.Key("snPic")
+    static let snPicW = NSAttributedString.Key("snPicW")
+    static let snPicH = NSAttributedString.Key("snPicH")
+    /// of the whole box, from OneNote (never saved with the words): the size of letters that have none, the least line height
+    static let snBase = NSAttributedString.Key("snBase")
+    static let snLeast = NSAttributedString.Key("snLeast")
 }
 
 /// Turns the HTML of a text box (the small set of tags Shadow Note uses) into styled text, and back.
@@ -69,25 +76,30 @@ enum RichText {
 
     private static var cache: [String: NSAttributedString] = [:]
 
-    /// Where the text stands: in a header cell, in a table that runs from the right.
+    /// Where the text stands: in a header cell, in a table that runs from the right, in a box with sizes of its own.
     struct Place: Equatable {
         var head = false, right = false
+        var size: Double?, least: Double?
         var attributes: [NSAttributedString.Key: Any] {
             var a: [NSAttributedString.Key: Any] = [:]
             if head { a[.snHead] = true }
             if right { a[.snCellRight] = true }
+            if let size { a[.snBase] = size }
+            if let least { a[.snLeast] = least }
             return a
         }
     }
 
     static func attributed(_ html: String, lightPage: Bool = false, place: Place = Place()) -> NSAttributedString {
-        let key = (lightPage ? "L" : "D") + (place.head ? "h" + ThemeStore.shared.accentHex : "") + (place.right ? "r" : "") + "|" + html
+        let key = (lightPage ? "L" : "D") + (place.head ? "h" + ThemeStore.shared.accentHex : "") + (place.right ? "r" : "") + sizeKey(place) + "|" + html
         if let c = cache[key] { return c }
         let out = convert(html, light: lightPage, place: place)
         if cache.count > 600 { cache.removeAll() }
         cache[key] = out
         return out
     }
+
+    static func sizeKey(_ p: Place) -> String { p.size == nil && p.least == nil ? "" : "s\(p.size ?? 0)l\(p.least ?? -1)" }
 
     /// How a line looks that has no letters yet (an empty cell can have a direction and an alignment).
     static func emptyLook(_ html: String, place: Place = Place()) -> [NSAttributedString.Key: Any] {
@@ -98,6 +110,15 @@ enum RichText {
             if ["h1", "h2", "h3", "pre", "blockquote"].contains(n.tag) { a[.snPara] = n.tag }
             if let d = n.attrs["dir"], ["rtl", "ltr"].contains(d) { a[.snDir] = d }
             if let t = n.css["text-align"], ["left", "center", "right"].contains(t) { a[.snAlign] = t }
+            // the size an empty line was given
+            var k: HTMLNode? = n
+            while let x = k {
+                if x.tag == "span" {
+                    if let px = x.css["font-size"].flatMap({ Double($0.replacingOccurrences(of: "px", with: "")) }) { a[.snSize] = px }
+                    if let f = x.css["font-family"]?.components(separatedBy: ",").first?.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")), !f.isEmpty { a[.snFamily] = f }
+                }
+                k = x.kids.first
+            }
         }
         return a
     }
@@ -127,7 +148,9 @@ enum RichText {
         let code = a[.snCode] != nil || para == "pre"
         let small = a[.snSub] != nil || a[.snSup] != nil
         let heading = para == "h1" ? 1 : para == "h2" ? 2 : para == "h3" ? 3 : 0
-        var size = CGFloat(a[.snSize] as? Double ?? (heading == 1 ? 28 : heading == 2 ? 23 : heading == 3 ? 20 : (code ? 15 : defaultSize)))
+        let body: Double = a[.snBase] as? Double ?? defaultSize
+        let usual: Double = heading == 1 ? 28 : heading == 2 ? 23 : heading == 3 ? 20 : code ? 15 : body
+        var size = CGFloat(a[.snSize] as? Double ?? usual)
         if small { size *= 0.75 }
         out[.font] = font(family: a[.snFamily] as? String, size: size, bold: bold || heading > 0, italic: italic, mono: code,
                           semibold: heading == 3 && !bold)
@@ -146,8 +169,13 @@ enum RichText {
 
         let p = NSMutableParagraphStyle()
         let lh: CGFloat = max(heading == 1 ? 36 : heading == 2 ? 32 : 28, ceil(size * 1.35))
-        p.minimumLineHeight = lh
-        p.maximumLineHeight = lh
+        if let least = a[.snLeast] as? Double {
+            p.minimumLineHeight = least > 0 ? max(CGFloat(least), ceil(size * 1.35)) : 0
+            p.maximumLineHeight = p.minimumLineHeight
+        } else {
+            p.minimumLineHeight = lh
+            p.maximumLineHeight = lh
+        }
         p.alignment = .natural
         switch a[.snDir] as? String {
         case "rtl": p.baseWritingDirection = .rightToLeft; p.alignment = .right
@@ -175,6 +203,10 @@ enum RichText {
             out[.attachment] = MathAttachment(tex: tex, display: a[.snMathDisplay] != nil, size: size * 1.12)
             out.removeValue(forKey: .underlineStyle)
         }
+        if let id = a[.snPic] as? String, let w = a[.snPicW] as? Double, let h = a[.snPicH] as? Double {
+            out[.attachment] = PictureAttachment(id: id, size: CGSize(width: w, height: h))
+            for k in [NSAttributedString.Key.underlineStyle, .strikethroughStyle, .backgroundColor, .baselineOffset] { out.removeValue(forKey: k) }
+        }
         return out
     }
 
@@ -198,7 +230,7 @@ enum RichText {
             guard let style = s.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle else { continue }
             let words = ns.substring(with: line)
             guard words.contains("\u{fffc}") else {
-                if style.maximumLineHeight == 0 { restyle(s, range: line, light: light) }
+                if style.paragraphSpacing != 0 || (style.maximumLineHeight == 0 && (s.attribute(.snLeast, at: line.location, effectiveRange: nil) as? Double) != 0) { restyle(s, range: line, light: light) }
                 guard let now = s.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle,
                       let want = now.mutableCopy() as? NSMutableParagraphStyle else { continue }
                 direct(want, words, s.attributes(at: line.location, effectiveRange: nil))
@@ -298,6 +330,8 @@ enum RichText {
         var atLineStart = true
         // a <br> that something follows is a line break inside the line; at the end of a line it only holds it open
         var pendingBreak = false
+        // an empty line has the size its break was given
+        var breakLook: [NSAttributedString.Key: Any] = [:]
 
         func put(_ text: String, _ a: [NSAttributedString.Key: Any]) {
             guard !text.isEmpty else { return }
@@ -342,7 +376,7 @@ enum RichText {
         func newLine() {
             if pendingBreak {
                 pendingBreak = false
-                put("\n", style.attributes())
+                put("\n", breakLook)
             } else if out.length > 0 && !atLineStart { put("\n", style.attributes()) }
         }
 
@@ -375,7 +409,19 @@ enum RichText {
 
             switch tag {
             case "br":
-                if stack.isEmpty { pendingBreak = false; put("\n", style.attributes()) } else { flush(); pendingBreak = true }
+                if stack.isEmpty { pendingBreak = false; put("\n", style.attributes()) } else { flush(); pendingBreak = true; breakLook = style.attributes() }
+                continue
+            case "img":
+                // one without an id of ours is none; one whose picture is missing keeps its room
+                if let t = TextPictures.read("<img" + attrs + ">") {
+                    flush()
+                    var a = style.attributes()
+                    a.removeValue(forKey: .snLink)
+                    a[.snPic] = t.id
+                    a[.snPicW] = t.w
+                    a[.snPicH] = t.h
+                    put("\u{fffc}", a)
+                }
                 continue
             case "hr":
                 newLine()
@@ -563,7 +609,12 @@ enum RichText {
             if let p = pid { usedIds.insert(p) }
             if cell, all.count == 1, para == "div" { pid = nil } else if pid == nil, !cell { pid = newId() }
             let pidAttr = (pid.map { " data-id=\"\(escape($0))\"" } ?? "") + ((a[.snAlign] as? String).map { " style=\"text-align:\($0)\"" } ?? "")
-            let inner = inline(s, content, pre: para == "pre")
+            var inner = inline(s, content, pre: para == "pre")
+            // in a box with sizes of its own an empty line keeps its size
+            if content.length == 0, a[.snBase] != nil || a[.snLeast] != nil {
+                let c = css(a, colours: false)
+                if !c.isEmpty { inner = "<span style=\"\(c)\"><br></span>" }
+            }
             if para == "ul" || para == "ol" {
                 let level = max(1, a[.snLevel] as? Int ?? 1)
                 closeLists(to: level)
@@ -597,6 +648,16 @@ enum RichText {
         return out
     }
 
+    /// The style of a `<span>`: colours, size and font.
+    private static func css(_ a: [NSAttributedString.Key: Any], colours: Bool = true) -> String {
+        var css: [String] = []
+        if colours, let c = a[.snColor] as? String { css.append("color:\(c)") }
+        if colours, let bg = a[.snBg] as? String, bg != "mark" { css.append("background-color:\(bg)") }
+        if let sz = a[.snSize] as? Double { css.append("font-size:\(sz.rounded() == sz ? String(Int(sz)) : String(sz))px") }
+        if let f = a[.snFamily] as? String { css.append("font-family:\"\(f)\"") }
+        return escape(css.joined(separator: ";")).replacingOccurrences(of: "&quot;", with: "'")
+    }
+
     /// One line's words with their bold, colour, links… (bullets and numbers are left out; to-do boxes are kept).
     private static func inline(_ s: NSAttributedString, _ range: NSRange, pre: Bool) -> String {
         guard range.length > 0 else { return "" }
@@ -623,20 +684,21 @@ enum RichText {
                 }
                 return
             }
+            if let id = a[.snPic] as? String, let w = a[.snPicW] as? Double, let h = a[.snPicH] as? Double {
+                if linkOpen != nil { out += "</a>"; linkOpen = nil }
+                out += TextPictures.Tag(id: id, w: w, h: h).html
+                return
+            }
             let link = a[.snLink] as? String
             if link != linkOpen {
                 if linkOpen != nil { out += "</a>" }
                 if let link { out += link }
                 linkOpen = link
             }
-            var css: [String] = []
-            if let c = a[.snColor] as? String { css.append("color:\(c)") }
-            if let bg = a[.snBg] as? String, bg != "mark" { css.append("background-color:\(bg)") }
-            if let sz = a[.snSize] as? Double { css.append("font-size:\(sz.rounded() == sz ? String(Int(sz)) : String(sz))px") }
-            if let f = a[.snFamily] as? String { css.append("font-family:\"\(f)\"") }
+            let css = Self.css(a)
             var opens = "", closes = ""
             func wrap(_ tag: String, _ extra: String = "") { opens += "<\(tag)\(extra)>"; closes = "</\(tag)>" + closes }
-            if !css.isEmpty { wrap("span", " style=\"\(escape(css.joined(separator: ";")).replacingOccurrences(of: "&quot;", with: "'"))\"") }
+            if !css.isEmpty { wrap("span", " style=\"\(css)\"") }
             if (a[.snBg] as? String) == "mark" { wrap("mark") }
             if a[.snB] != nil { wrap("b") }
             if a[.snI] != nil { wrap("i") }
@@ -690,7 +752,7 @@ enum RichText {
     static func plain(_ s: NSAttributedString) -> String {
         var out = ""
         s.enumerateAttributes(in: NSRange(location: 0, length: s.length), options: []) { a, r, _ in
-            if let tex = a[.snMath] as? String { out += "\\(" + tex + "\\)" } else { out += (s.string as NSString).substring(with: r) }
+            if let tex = a[.snMath] as? String { out += "\\(" + tex + "\\)" } else if a[.snPic] == nil { out += (s.string as NSString).substring(with: r) }
         }
         return out.replacingOccurrences(of: "\u{2028}", with: "\n").replacingOccurrences(of: "\u{00a0}", with: " ")
     }

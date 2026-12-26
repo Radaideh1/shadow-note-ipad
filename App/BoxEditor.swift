@@ -37,7 +37,7 @@ final class TextBoxView: UITextView {
         if owner?.cells != nil {
             if action == #selector(copy(_:)) || action == #selector(cut(_:)) { return true }
         }
-        if action == #selector(paste(_:)) { return Clip.hasText }
+        if action == #selector(paste(_:)) { return Clip.hasText || Clip.hasPicture }
         return super.canPerformAction(action, withSender: sender)
     }
 
@@ -109,11 +109,19 @@ final class BoxEditor: UIView, UITextViewDelegate {
     var onPasteElse: (() -> Void)?
     var pageId: String?
 
-    init(html: String, width: CGFloat, light: Bool, direction: String?) {
+    /// on a light page or a dark one, and the box's own sizes
+    let look: BoxLook
+
+    convenience init(html: String, width: CGFloat, light: Bool, direction: String?) {
+        self.init(html: html, width: width, look: BoxLook(light: light), direction: direction)
+    }
+
+    init(html: String, width: CGFloat, look: BoxLook, direction: String?) {
         parts = HTML.parts(html)
         self.width = width
-        self.light = light
-        layout = BoxLayout([.text("")], width: width, look: BoxLook(light: light))
+        self.look = look
+        light = look.light
+        layout = BoxLayout([.text("")], width: width, look: look)
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: 28))
         layer.borderColor = PageTheme.guide.withAlphaComponent(0.85).cgColor
         layer.cornerRadius = 3
@@ -179,8 +187,8 @@ final class BoxEditor: UIView, UITextViewDelegate {
     // MARK: the place you type in
 
     private func place(_ s: BoxSpot) -> RichText.Place {
-        guard let c = s.cell, let t = table(s.part), t.cells.indices.contains(c) else { return RichText.Place() }
-        return RichText.Place(head: t.cells[c].head, right: t.rtl)
+        guard let c = s.cell, let t = table(s.part), t.cells.indices.contains(c) else { return look.place() }
+        return look.place(head: t.cells[c].head, right: t.rtl)
     }
 
     func table(_ part: Int) -> HTMLTable? {
@@ -207,7 +215,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         let h = html(s), p = place(s)
         words.textStorage.setAttributedString(RichText.attributed(h, lightPage: light, place: p))
         var a = RichText.emptyLook(h, place: p)
-        if words.textStorage.length > 0 { a = TextEdit.plain(words.textStorage.attributes(at: words.textStorage.length - 1, effectiveRange: nil)) }
+        if words.textStorage.length > 0, !words.textStorage.string.hasSuffix("\n") { a = TextEdit.plain(words.textStorage.attributes(at: words.textStorage.length - 1, effectiveRange: nil)) }
         words.selectedRange = NSRange(location: words.textStorage.length, length: 0)
         words.typingAttributes = RichText.styled(a, light: light)
     }
@@ -271,8 +279,8 @@ final class BoxEditor: UIView, UITextViewDelegate {
     func relayout(redraw: Bool = false) {
         guard ready else { return }
         let old = layout
-        let live: (CGFloat) -> CGFloat = { [words] w in max(28, ceil(words.sizeThatFits(CGSize(width: max(8, w), height: .greatestFiniteMagnitude)).height)) }
-        layout = BoxLayout(parts, width: width, look: BoxLook(light: light), live: spot, widths: frozen, liveHeight: live)
+        let live: (CGFloat) -> CGFloat = { [words, look] w in max(look.floor, ceil(words.sizeThatFits(CGSize(width: max(8, w), height: .greatestFiniteMagnitude)).height)) }
+        layout = BoxLayout(parts, width: width, look: look, live: spot, widths: frozen, liveHeight: live)
         let f = layout.frame(spot)
         let mine = CGRect(x: f.minX, y: f.minY, width: f.width, height: max(f.height, live(f.width)))
         if words.frame != mine { words.frame = mine }
@@ -356,6 +364,12 @@ final class BoxEditor: UIView, UITextViewDelegate {
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         guard g.state == .ended else { return }
         let p = g.location(in: self)
+        if let x = picture(at: p) {
+            if x.spot != spot { go(x.spot, .start) }
+            pick(x.id)
+            words.becomeFirstResponder()
+            return
+        }
         if words.frame.insetBy(dx: -TableLayout.pad, dy: -TableLayout.pad).contains(p) {
             if cells != nil { cells = nil; layoutTools(); onState?() }
             tick(at: g.location(in: words))
@@ -422,7 +436,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard let pan = g as? UIPanGestureRecognizer, pan.view === self else { return true }
         let v = pan.velocity(in: self)
-        return words.selectedRange.length == 0 && abs(v.y) > abs(v.x)
+        return (words.selectedRange.length == 0 || picked != nil) && abs(v.y) > abs(v.x)
     }
 
     private var dragged: (widths: [CGFloat], box: CGFloat)?
@@ -498,6 +512,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         frozen = [:]
         relayout(redraw: true)
         if spot.cell != nil, let t = layout.table(spot.part) { frozen[spot.part] = t.layout.widths }
+        showPicked()
         onState?()
         onCaret?()
     }
@@ -527,6 +542,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         changed = true
         spotChanged = true
         relayout()
+        showPicked()
         onCaret?()
         onState?()
     }
@@ -561,6 +577,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         if p.count != t.count { words.typingAttributes = RichText.styled(p, light: light) }
         if sel.length > 0, cells != nil { cells = nil; layoutTools() }
         if painting?() == true { waitToPaint() }
+        showPicked()
         onState?()
     }
 
@@ -582,6 +599,7 @@ final class BoxEditor: UIView, UITextViewDelegate {
         guard !busy, words.markedTextRange == nil else { return true }
         // Delete with cells chosen empties them
         if text.isEmpty, let r = cells { clear(r); return false }
+        if text.isEmpty, picked != nil { deletePicked(); return false }
         if cells != nil { cells = nil; layoutTools() }
         let s = words.textStorage
         let ns = s.string as NSString
@@ -1036,17 +1054,194 @@ final class BoxEditor: UIView, UITextViewDelegate {
 
     func paste(plain: Bool) {
         let p = UIPasteboard.general
+        // a picture alone goes in as one
+        if !plain, Clip.meansPicture, let r = Clip.picture() { putPicture(r); return }
         if !Clip.hasText { onPasteElse?(); return }
         if p.string?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("nlink:") == true { onPasteElse?(); return }
         guard let html = Clip.html(plain: plain), !html.isEmpty else { return }
         put(html: html)
+        fitPictures()
     }
 
     /// The first words of a new box (pasted on the page).
-    func fill(html: String) { put(html: html) }
+    func fill(html: String) { put(html: html); fitPictures() }
+
+    // MARK: pictures
+
+    /// The pictures of the box and where they are (in this view).
+    var pictures: [(id: String, spot: BoxSpot, rect: CGRect)] {
+        let mine = words.layoutManager.pictureRects.map { (id: $0.id, spot: spot, rect: $0.rect.offsetBy(dx: words.frame.minX, dy: words.frame.minY)) }
+        return layout.pictures + mine
+    }
+
+    /// The picture at a point (one whose data is missing only keeps its room).
+    func picture(at p: CGPoint) -> (id: String, spot: BoxSpot, rect: CGRect)? {
+        pictures.first { $0.rect.contains(p) && TextPictureStore.record($0.id) != nil }
+    }
+
+    /// Touches on a picture are ours, not the text's (whose tap would move the cursor).
+    override func hitTest(_ p: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let v = super.hitTest(p, with: event) else { return nil }
+        return v.isDescendant(of: words) && picture(at: p) != nil ? self : v
+    }
+
+    /// The picture that is selected, like a letter is.
+    var picked: (tag: TextPictures.Tag, index: Int, rect: CGRect)? {
+        let r = words.selectedRange
+        guard r.length == 1, cells == nil else { return nil }
+        let e = TextEdit(text: words.textStorage, sel: r, typing: [:], light: light)
+        guard let t = e.tag(at: r.location), TextPictureStore.record(t.id) != nil else { return nil }
+        words.layoutManager.ensureLayout(for: words.textContainer)
+        return (t, r.location, words.layoutManager.attachmentRect(at: r.location).offsetBy(dx: words.frame.minX, dy: words.frame.minY))
+    }
+
+    /// Select a picture of this box.
+    func pick(_ id: String) {
+        func find() -> Int? { words.layoutManager.pictureRects.first { $0.id == id }?.index }
+        if find() == nil, let s = pictures.first(where: { $0.id == id })?.spot { go(s, .start) }
+        guard let i = find() else { return }
+        cells = nil
+        words.selectedRange = NSRange(location: i, length: 1)
+        showPicked()
+        layoutTools()
+        onState?()
+    }
+
+    private var hidesSelection = false
+    /// A selected picture has a frame of its own instead of the text's selection.
+    private func showPicked() {
+        let on = picked != nil
+        guard on != hidesSelection else { return }
+        hidesSelection = on
+        words.tintColor = on ? .clear : nil
+    }
+
+    /// The room for a picture in the line you are in.
+    private var room: CGFloat {
+        let e = TextEdit(text: words.textStorage, sel: words.selectedRange, typing: words.typingAttributes, light: light)
+        let p = e.lines.first.flatMap { e.attributes($0)[.paragraphStyle] as? NSParagraphStyle }
+        return max(24, layout.frame(spot).width - (p?.headIndent ?? 0))
+    }
+
+    /// A new picture where the cursor is.
+    func putPicture(_ record: JSON, size: TextPictures.Tag? = nil) {
+        guard let id = record["id"]?.string else { return }
+        TextPictureStore.remember(record)
+        let w = size?.w ?? record["w"]?.double ?? 100, h = size?.h ?? record["h"]?.double ?? 100
+        step()
+        // a box that begins with a picture has room for it and for words
+        if parts.count == 1, spot.cell == nil, words.textStorage.length == 0 { width = max(width, 460, CGFloat(min(w, 620))) }
+        relayout()
+        let s = size == nil ? TextPictures.firstSize(w, h, room: Double(room)) : (w: w, h: h)
+        change { $0.putPicture(.init(id: id, w: s.w, h: s.h)) }
+    }
+
+    /// Pasted text can bring pictures larger than a cell of a table.
+    private func fitPictures() {
+        guard spot.cell != nil else { return }
+        let most = Double(room), s = words.textStorage
+        var large: [(NSRange, Double, Double)] = []
+        s.enumerateAttribute(.snPicW, in: NSRange(location: 0, length: s.length), options: []) { v, r, _ in
+            if let w = v as? Double, w > most, let h = s.attribute(.snPicH, at: r.location, effectiveRange: nil) as? Double { large.append((r, most.rounded(.down), max(1, (h * most / w).rounded()))) }
+        }
+        for (r, w, h) in large { resize(at: r.location, w, h) }
+        if !large.isEmpty { touched() }
+    }
+
+    private func resize(at i: Int, _ w: Double, _ h: Double) {
+        let s = words.textStorage
+        var a = s.attributes(at: i, effectiveRange: nil)
+        a[.snPicW] = w
+        a[.snPicH] = h
+        let sel = words.selectedRange
+        busy = true
+        s.setAttributes(RichText.styled(a, light: light), range: NSRange(location: i, length: 1))
+        RichText.fitFormulas(s, light: light)
+        if words.selectedRange != sel { words.selectedRange = sel }
+        busy = false
+    }
+
+    private var sizing: (rect: CGRect, width: CGFloat)?
+
+    /// A corner of the selected picture is dragged (by this much since it was touched): one undo step, however long.
+    func sizePicked(corner: Int, dx: CGFloat, dy: CGFloat, state: UIGestureRecognizer.State) {
+        guard let p = picked else { return }
+        if state == .began { sizing = (p.rect, width); return }
+        guard let was = sizing else { return }
+        let size = TextPictures.resized(Double(was.rect.width), Double(was.rect.height), corner: corner, dx: Double(dx), dy: Double(dy),
+                                        most: spot.cell == nil ? 2400 : Double(room))
+        if size.w != p.tag.w || size.h != p.tag.h {
+            if !sizeStep { step(); sizeStep = true }
+            // a box grows with a picture larger than itself; a cell of a table does not
+            if spot.cell == nil { width = max(was.width, CGFloat(size.w)) }
+            resize(at: p.index, size.w, size.h)
+            touched()
+        }
+        if state != .changed { sizing = nil; sizeStep = false }
+    }
+    private var sizeStep = false
+
+    func deletePicked() {
+        guard let p = picked else { return }
+        edit { $0.takePicture(at: p.index) }
+    }
+
+    /// Between which two lines something dropped here goes (`mark`: the line that shows it, in this view).
+    func gap(at p: CGPoint) -> (spot: BoxSpot, line: Int, after: Bool, mark: CGRect) { layout.gap(at: p, live: spot, words.layoutManager) }
+
+    /// A new picture dropped between two lines.
+    func dropPicture(_ record: JSON, at p: CGPoint) {
+        guard let id = record["id"]?.string else { return }
+        TextPictureStore.remember(record)
+        let g = gap(at: p)
+        if g.spot != spot { go(g.spot, .end) }
+        let s = TextPictures.firstSize(record["w"]?.double ?? 100, record["h"]?.double ?? 100, room: Double(room))
+        edit { $0.setPicture(.init(id: id, w: s.w, h: s.h), line: g.line, after: g.after, align: nil) }
+        pick(id)
+    }
+
+    /// A picture that is on the page already, put between two lines.
+    func setPicture(_ t: TextPictures.Tag, at p: CGPoint, align: String?) {
+        let g = gap(at: p)
+        if g.spot != spot { go(g.spot, .end) }
+        var t = t
+        if spot.cell != nil, t.w > Double(room) { t.h = max(1, (t.h * Double(room) / t.w).rounded()); t.w = Double(room).rounded(.down) }
+        edit { $0.setPicture(t, line: g.line, after: g.after, align: align) }
+        pick(t.id)
+    }
+
+    /// The selected picture to another place in this box: one step.
+    func movePicked(to p: CGPoint) {
+        guard let x = picked else { return }
+        let g = gap(at: p)
+        if g.spot == spot {
+            step()
+            var moved = false
+            change { moved = $0.movePicture(at: x.index, line: g.line, after: g.after) }
+            if !moved { past.removeLast() }
+        } else {
+            step()
+            let align = pickedAlign
+            change { $0.takePicture(at: x.index) }
+            go(g.spot, .end)
+            var t = x.tag
+            if spot.cell != nil, t.w > Double(room) { t.h = max(1, (t.h * Double(room) / t.w).rounded()); t.w = Double(room).rounded(.down) }
+            change { $0.setPicture(t, line: g.line, after: g.after, align: align) }
+        }
+        pick(x.tag.id)
+    }
+
+    /// The side chosen for the selected picture, when it has its line to itself.
+    var pickedAlign: String? {
+        guard let p = picked else { return nil }
+        let e = TextEdit(text: words.textStorage, sel: words.selectedRange, typing: [:], light: light)
+        guard let l = e.lines.first, e.content(l).length == 1 else { return nil }
+        return e.text.attribute(.snAlign, at: p.index, effectiveRange: nil) as? String
+    }
 
     /// HTML of our own kind where the cursor is.
     private func put(html: String) {
+        if let t = TextPictures.only(html), let r = TextPictureStore.record(t.id) { putPicture(r, size: t); return }
         let new = HTML.parts(PasteHTML.withoutIds(html))
         let tables = new.contains { if case .table = $0 { return true }; return false }
         let here = place(spot)

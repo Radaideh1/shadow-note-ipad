@@ -19,7 +19,7 @@ struct TextEdit {
     /// The look of ordinary words after `a`: not a bullet, a link or a formula any more.
     static func plain(_ a: Look) -> Look {
         var t = a
-        for k in [NSAttributedString.Key.snMarker, .snLink, .snMath, .snMathDisplay] { t.removeValue(forKey: k) }
+        for k in [NSAttributedString.Key.snMarker, .snLink, .snMath, .snMathDisplay, .snPic, .snPicW, .snPicH] { t.removeValue(forKey: k) }
         return t
     }
 
@@ -105,7 +105,7 @@ struct TextEdit {
 
     static func size(_ a: Look) -> Double {
         if let v = a[.snSize] as? Double { return v }
-        switch a[.snPara] as? String { case "h1": return 28; case "h2": return 23; case "h3": return 20; default: return RichText.defaultSize }
+        switch a[.snPara] as? String { case "h1": return 28; case "h2": return 23; case "h3": return 20; default: return a[.snBase] as? Double ?? RichText.defaultSize }
     }
 
     // MARK: the Home tab
@@ -314,6 +314,150 @@ struct TextEdit {
             s.append(br)
         }
         put(s)
+    }
+
+    // MARK: pictures
+
+    /// The line (without its break) and whether it is in a list.
+    private func isList(_ line: NSRange) -> Bool { ["ul", "ol"].contains(attributes(line)[.snPara] as? String ?? "") }
+
+    /// Does the text run from the right here? A line without letters is as the lines before it.
+    func fromRight(_ line: NSRange) -> Bool {
+        var l = line
+        while true {
+            let a = attributes(l)
+            if let d = a[.snDir] as? String, d != "auto" { return d == "rtl" }
+            if let r = HTML.startsArabic(ns.substring(with: l)) { return r }
+            guard l.location > 0 else { return a[.snCellRight] != nil }
+            l = ns.paragraphRange(for: NSRange(location: l.location - 1, length: 0))
+        }
+    }
+
+    private func picture(_ t: TextPictures.Tag, _ around: Look) -> NSAttributedString {
+        var a = Self.plain(around)
+        for k in [NSAttributedString.Key.snColor, .snBg, .snU, .snS, .snSub, .snSup] { a.removeValue(forKey: k) }
+        a[.snPic] = t.id
+        a[.snPicW] = t.w
+        a[.snPicH] = t.h
+        return NSAttributedString(string: "\u{fffc}", attributes: look(a))
+    }
+
+    /// The look of a picture's own line beside `line`: the side the words are written from, said outright.
+    private func pictureLine(_ line: NSRange, align: String?) -> Look {
+        var a = Self.plain(attributes(line))
+        for k in [NSAttributedString.Key.snPid, .snLevel, .snAlign] { a.removeValue(forKey: k) }
+        a[.snPara] = "div"
+        a[.snDir] = fromRight(line) ? "rtl" : "ltr"
+        a[.snAlign] = align
+        return a
+    }
+
+    /// A new picture at the cursor, on a line of its own; the cursor goes to the line after it. In a list it stands
+    /// under the words of its item.
+    mutating func putPicture(_ t: TextPictures.Tag) {
+        if sel.length > 0 {
+            text.replaceCharacters(in: sel, with: "")
+            sel.length = 0
+        }
+        let line = ns.paragraphRange(for: NSRange(location: min(sel.location, text.length), length: 0))
+        let body = content(line), start = body.location + RichText.markerLength(text, line: line)
+        let atStart = sel.location <= start, atEnd = sel.location >= NSMaxRange(body)
+        let here = Self.plain(attributes(line))
+        if isList(line) {
+            let s = NSMutableAttributedString(attributedString: picture(t, here))
+            let br = NSAttributedString(string: "\u{2028}", attributes: look(here))
+            if !atStart { s.insert(br, at: 0) }
+            if !atEnd { s.append(br) }
+            put(s)
+            return
+        }
+        let own = pictureLine(line, align: here[.snAlign] as? String == "center" ? "center" : nil)
+        var next = Self.plain(typing)
+        for k in [NSAttributedString.Key.snPara, .snLevel, .snDir, .snAlign] { next[k] = here[k] }
+        next.removeValue(forKey: .snPid)
+        // after a heading's end comes normal text
+        if atEnd, (here[.snPara] as? String ?? "").hasPrefix("h") { next[.snPara] = "div"; next.removeValue(forKey: .snSize) }
+        let s = NSMutableAttributedString(attributedString: picture(t, own))
+        if !atStart || start > body.location { s.insert(NSAttributedString(string: "\n", attributes: look(here)), at: 0) }
+        s.append(NSAttributedString(string: "\n", attributes: look(own)))
+        if atStart, start > body.location { sel.location = start }
+        put(s)
+        if atEnd {
+            // the empty line to go on in
+            let l = ns.paragraphRange(for: NSRange(location: min(sel.location, text.length), length: 0))
+            if l.length > 0 { text.setAttributes(look(next), range: l) }
+            RichText.fitFormulas(text, light: light)
+        }
+        typing = look(next)
+    }
+
+    /// A picture before or after a line. Returns where words were put in, and how many letters.
+    @discardableResult
+    mutating func setPicture(_ t: TextPictures.Tag, line n: Int, after: Bool, align: String?) -> NSRange {
+        let all = RichText.lines(ns)
+        let line = ns.paragraphRange(for: NSRange(location: all[min(max(0, n), all.count - 1)].location, length: 0))
+        let body = content(line)
+        let s: NSMutableAttributedString, at: Int
+        if isList(line) {
+            let here = Self.plain(attributes(line))
+            s = NSMutableAttributedString(attributedString: picture(t, here))
+            let br = NSAttributedString(string: "\u{2028}", attributes: look(here))
+            if after { s.insert(br, at: 0) } else { s.append(br) }
+            at = after ? NSMaxRange(body) : body.location + RichText.markerLength(text, line: line)
+        } else {
+            let own = pictureLine(line, align: align)
+            s = NSMutableAttributedString(attributedString: picture(t, own))
+            if body.length > 0 {
+                if after { s.insert(NSAttributedString(string: "\n", attributes: look(Self.plain(attributes(line)))), at: 0) }
+                else { s.append(NSAttributedString(string: "\n", attributes: look(own))) }
+            }
+            at = after ? NSMaxRange(body) : body.location
+        }
+        sel = NSRange(location: at, length: 0)
+        put(s)
+        return NSRange(location: at, length: s.length)
+    }
+
+    /// Take the picture at `i` out; a line it had to itself goes with it.
+    mutating func takePicture(at i: Int) {
+        guard i < text.length else { return }
+        text.replaceCharacters(in: NSRange(location: i, length: 1), with: "")
+        let line = ns.paragraphRange(for: NSRange(location: min(i, text.length), length: 0))
+        let body = content(line), start = body.location + RichText.markerLength(text, line: line)
+        func breaks(_ k: Int) -> Bool { k >= start && k < NSMaxRange(body) && ns.character(at: k) == 0x2028 }
+        var cursor = i
+        if body.length == 0, !isList(line) || line.length == 0 {
+            // its own break, or at the end of the text the one before it
+            let br = line.length > 0 ? line : NSRange(location: line.location - 1, length: 1)
+            if br.location >= 0 { text.replaceCharacters(in: br, with: "") }
+            cursor = max(0, line.location - 1)
+        } else if breaks(i - 1), i == NSMaxRange(body) || breaks(i) {
+            text.replaceCharacters(in: NSRange(location: i - 1, length: 1), with: "")
+            cursor = i - 1
+        } else if i == start, breaks(i) {
+            text.replaceCharacters(in: NSRange(location: i, length: 1), with: "")
+        }
+        sel = NSRange(location: min(cursor, text.length), length: 0)
+        put(NSAttributedString())
+    }
+
+    /// The picture at `i` before or after another line of this text; false: it stands there already.
+    mutating func movePicture(at i: Int, line n: Int, after: Bool) -> Bool {
+        guard let t = tag(at: i) else { return false }
+        let all = RichText.lines(ns)
+        guard let k = all.firstIndex(where: { i >= $0.location && i < NSMaxRange($0) }) else { return false }
+        let alone = all[k].length == 1
+        if alone, n == k || (after ? n + 1 == k : n - 1 == k) { return false }
+        let align = alone ? text.attribute(.snAlign, at: i, effectiveRange: nil) as? String : nil
+        let made = setPicture(t, line: n, after: after, align: align)
+        takePicture(at: made.location <= i ? i + made.length : i)
+        return true
+    }
+
+    func tag(at i: Int) -> TextPictures.Tag? {
+        guard i >= 0, i < text.length, let id = text.attribute(.snPic, at: i, effectiveRange: nil) as? String,
+              let w = text.attribute(.snPicW, at: i, effectiveRange: nil) as? Double, let h = text.attribute(.snPicH, at: i, effectiveRange: nil) as? Double else { return nil }
+        return .init(id: id, w: w, h: h)
     }
 
     /// Text that says how the line should look: "- ", "1. ", "[] ", "# ". True when it was taken as such (the space is not typed).

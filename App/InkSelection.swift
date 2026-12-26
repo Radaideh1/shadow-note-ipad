@@ -95,6 +95,8 @@ enum Clip {
 
     /// text of our own, with nothing lost (HTML of a text box)
     static let text = "app.shadownote.text"
+    /// the pictures that text names (their records)
+    static let pictures = "app.shadownote.pictures"
 
     static var hasText: Bool { UIPasteboard.general.hasStrings || UIPasteboard.general.contains(pasteboardTypes: [text, "public.html"]) }
 
@@ -102,7 +104,68 @@ enum Clip {
     static func setText(_ html: String, plain: String) { UIPasteboard.general.setItems([items(html, plain: plain)]) }
 
     static func items(_ html: String, plain: String) -> [String: Any] {
-        [text: Data(html.utf8), "public.html": Data(("<meta charset=\"utf-8\">" + PasteHTML.forOthers(html)).utf8), "public.utf8-plain-text": plain]
+        let records = TextPictures.tags(html).compactMap { TextPictureStore.record($0.id) }
+        let web = TextPictures.withSources(html) { TextPictureStore.source($0) }
+        var item: [String: Any] = [text: Data(html.utf8), "public.html": Data(("<meta charset=\"utf-8\">" + PasteHTML.forOthers(web)).utf8)]
+        if !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || records.isEmpty { item["public.utf8-plain-text"] = plain }
+        if !records.isEmpty, let data = try? JSON.array(records).data() { item[pictures] = data }
+        // a picture alone is one to other programs too
+        if records.count == 1, item["public.utf8-plain-text"] == nil { item.merge(image(records[0])) { a, _ in a } }
+        return item
+    }
+
+    /// A picture for other programs.
+    static func image(_ o: JSON) -> [String: Any] {
+        let src = o["src"]?.string ?? ""
+        for (start, type) in [("data:image/png", "public.png"), ("data:image/jpeg", "public.jpeg")] where src.hasPrefix(start) {
+            if let d = PictureCache.dataURL(src) { return [type: d] }
+        }
+        return [:]
+    }
+
+    static var hasPicture: Bool { let p = UIPasteboard.general; return p.hasImages || p.contains(pasteboardTypes: [part]) }
+
+    /// Is a picture meant, not words? (One copied in a browser comes with its address.)
+    static var meansPicture: Bool {
+        let p = UIPasteboard.general
+        if p.contains(pasteboardTypes: [text]) { return false }
+        if let d = p.data(forPasteboardType: part) { return (try? JSON.parse(d))?["image"]?.object != nil }
+        guard p.hasImages else { return false }
+        let words = (p.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty || (words.hasPrefix("http") && !words.contains(" "))
+    }
+
+    /// The picture on the clipboard, under a new id.
+    static func picture() -> JSON? {
+        let p = UIPasteboard.general
+        if let d = p.data(forPasteboardType: part), var m = (try? JSON.parse(d))?["image"]?.object {
+            m["id"] = .string(newId())
+            for k in ["in", "lock", "back"] { m.removeValue(forKey: k) }
+            m["r"] = 0
+            return .object(m)
+        }
+        return p.image.flatMap(PictureMaker.record)
+    }
+
+    /// Text of ours with its pictures as their own copies.
+    private static func adopted(_ html: String) -> String {
+        guard !TextPictures.tags(html).isEmpty else { return html }
+        let given = UIPasteboard.general.data(forPasteboardType: pictures).flatMap { (try? JSON.parse($0))?.array } ?? []
+        return TextPictureStore.adopt(html, given: given)
+    }
+
+    /// The pictures written into text from another program become ours.
+    private static func taken(_ html: String) -> (html: String, ids: Set<String>) {
+        var ids = Set<String>()
+        let out = TextPictures.embedded(html) { src, said in
+            guard let r = PictureCache.dataURL(src).flatMap(PictureMaker.record), let id = r["id"]?.string,
+                  let w = r["w"]?.double, let h = r["h"]?.double else { return nil }
+            TextPictureStore.remember(r)
+            ids.insert(id)
+            let s = TextPictures.firstSize(said ?? w, h * (said ?? w) / max(1, w), room: 620)
+            return .init(id: id, w: s.w, h: s.h)
+        }
+        return (out, ids)
     }
 
     /// The words on the clipboard as the HTML of a text box: our own text as it is; formatted text; Markdown and LaTeX,
@@ -111,12 +174,13 @@ enum Clip {
         let p = UIPasteboard.general
         let words = p.string ?? ""
         if only { return words.isEmpty ? nil : Markdown.plainHTML(words) }
-        if let d = p.data(forPasteboardType: text), let s = String(data: d, encoding: .utf8) { return s }
+        if let d = p.data(forPasteboardType: text), let s = String(data: d, encoding: .utf8) { return adopted(s) }
         var web: String?
         if let d = p.data(forPasteboardType: "public.html") { web = String(data: d, encoding: .utf8) ?? String(data: d, encoding: .utf16) }
         else { web = p.value(forPasteboardType: "public.html") as? String }
         if words.isEmpty, web == nil { return nil }
-        return Markdown.pasted(text: words, html: web)
+        let own = web.map(taken)
+        return Markdown.pasted(text: words, html: own?.html, pictures: own?.ids ?? [])
     }
 }
 
@@ -195,7 +259,7 @@ extension PageCanvasHost {
             guard let f = paper.blockFrames.last(where: { $0.id == id })?.frame else { return false }
             return InkShapes.contains(loop, Double(f.midX), Double(f.midY))
         }) { selectBlock(id); return }
-        if let id = doc?.images.last(where: { let b = PictureBox($0); return InkShapes.contains(loop, b.cx, b.cy) })?["id"]?.string {
+        if let id = doc?.images.last(where: { let b = PictureBox($0); return TextPictures.box($0) == nil && InkShapes.contains(loop, b.cx, b.cy) })?["id"]?.string {
             selectPicture(id)
         }
     }
@@ -488,11 +552,7 @@ extension PageCanvasHost {
         var item: [String: Any] = [:]
         if let data = try? JSON.object([image ? "image" : "block": o]).data() { item[Clip.part] = data }
         if image {
-            let src = o["src"]?.string ?? ""
-            if src.hasPrefix("data:image/png") || src.hasPrefix("data:image/jpeg"), let i = src.firstIndex(of: ","),
-               let d = Data(base64Encoded: String(src[src.index(after: i)...])) {
-                item[src.hasPrefix("data:image/png") ? "public.png" : "public.jpeg"] = d
-            }
+            item.merge(Clip.image(o)) { a, _ in a }
         } else if let html = o["html"]?.string {
             item.merge(Clip.items(html, plain: RichText.plain(html: html))) { a, _ in a }
         }
@@ -530,6 +590,8 @@ extension PageCanvasHost {
                 selectPicture(id)
             } else if var m = o["block"]?.object {
                 m["id"] = .string(id)
+                let given = p.data(forPasteboardType: Clip.pictures).flatMap { (try? JSON.parse($0))?.array } ?? []
+                if let html = m["html"]?.string { m["html"] = .string(TextPictureStore.adopt(html, given: given)) }
                 m["x"] = .number(Double(at.x.rounded())); m["y"] = .number(Double(at.y.rounded()))
                 m.removeValue(forKey: "lock")
                 setBlocks(d.blocks + [.object(m)], undoTo: d.blocks, name: "Paste")
@@ -541,10 +603,10 @@ extension PageCanvasHost {
         }
         // words before pictures: a web page or a document often puts both there
         // (a picture copied in a browser comes with its address: then the picture is meant)
-        if Clip.hasText {
+        if Clip.hasText, !Clip.meansPicture {
             let text = p.string ?? ""
             if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("nlink:") { editor?.pasteLink(at: at); return }
-            if !(p.hasImages && text.hasPrefix("http") && !text.contains(" ")), let html = Clip.html(plain: plain), !html.isEmpty {
+            if let html = Clip.html(plain: plain), !html.isEmpty {
                 editor?.select(.type)
                 typeHere(at, html: html)
                 return

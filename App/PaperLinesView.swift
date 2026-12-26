@@ -152,6 +152,15 @@ final class PaperLinesView: UIView {
         for (text, f) in labels { (text as NSString).draw(in: f, withAttributes: attrs) }
     }
 
+    /// The rules' colour: the exact one a page came with, while it is calm on this page colour; else the chosen one.
+    static func ruleColor(_ paper: [String: JSON], page: UIColor) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        page.getRed(&r, green: &g, blue: &b, alpha: &a)
+        if let c = Paper.ownLine(paper, page: (Double(r), Double(g), Double(b))) { return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1) }
+        let c = Paper.ruleColor(paper["color"]?.string)
+        return UIColor(red: CGFloat(c.0), green: CGFloat(c.1), blue: CGFloat(c.2), alpha: CGFloat(c.3))
+    }
+
     /// The spec for a page (nil when there is nothing to draw).
     static func spec(doc: Doc, geometry g: PageGeometry, guideColor: UIColor) -> Spec? {
         var s = Spec()
@@ -163,12 +172,11 @@ final class PaperLinesView: UIView {
         case .grid: s.kind = .grid
         case .lines: s.kind = .lines
         }
-        s.spacing = CGFloat(rule.spacing)
-        let (r, gr, b, a) = Paper.ruleColor(doc.paper["color"]?.string)
-        s.ruleColor = UIColor(red: CGFloat(r), green: CGFloat(gr), blue: CGFloat(b), alpha: CGFloat(a)).cgColor
+        s.spacing = CGFloat(Paper.spacing(doc.paper))
+        s.ruleColor = ruleColor(doc.paper, page: doc.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper).cgColor
         // a picture look has quiet lines in its own colour, unless you chose a line or page colour
         // (every new page is saved with "blue", so blue counts as not chosen)
-        if let own = Skin.now?.rule, (doc.paper["color"]?.string ?? "blue") == "blue", doc.paper["bg"]?.string == nil {
+        if let own = Skin.now?.rule, doc.paper["line"]?.string == nil, (doc.paper["color"]?.string ?? "blue") == "blue", doc.paper["bg"]?.string == nil {
             s.ruleColor = UIColor(rgb: own.0).withAlphaComponent(own.1).cgColor
         }
         if doc.paper["a4"]?.truthy == true {
