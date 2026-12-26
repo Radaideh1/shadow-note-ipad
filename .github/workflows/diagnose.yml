@@ -1,0 +1,54 @@
+name: Diagnose the title test
+
+# started by hand: the same test on several versions, with a record of which program uses the machine
+on:
+  workflow_dispatch:
+
+jobs:
+  title:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: new-1, ref: 8ec5fda }
+          - { name: new-2, ref: 8ec5fda }
+          - { name: delivered, ref: 135c6a2 }
+          - { name: first-space, ref: f4d5b3f }
+    name: title ${{ matrix.name }}
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          git checkout -q ${{ matrix.ref }}
+          brew install xcodegen
+          xcodegen generate
+      - name: Build
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if 'iPad' in x['name']))")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcodebuild build-for-testing -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO 2>&1 | tail -n 3
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b | tail -n 1
+          sleep 60
+      - name: Test
+        timeout-minutes: 22
+        run: |
+          ( while true; do
+              echo "WATCH $(date +%T) $(sysctl -n vm.loadavg)"
+              top -l 2 -s 3 -n 7 -o cpu -stats pid,command,cpu,mem,time | tail -n 8 | sed 's/^/WATCH /'
+              top -l 1 -n 0 | grep -E "PhysMem|VM:" | sed 's/^/WATCH /'
+              P=$(pgrep -x ShadowNote | head -1)
+              if [ -n "$P" ]; then
+                C=$(ps -o %cpu= -p "$P" | cut -d. -f1)
+                if [ "${C:-0}" -gt 60 ]; then sample "$P" 1 -file /tmp/s.txt >/dev/null 2>&1; sed -n '/Call graph/,/Total number/p' /tmp/s.txt | grep -E "ShadowNote|SwiftUI|UIKit|AttributeGraph" | head -n 25 | cut -c1-170 | sed 's/^/STACK /'; fi
+              fi
+              sleep 12
+            done ) &
+          W=$!
+          set +e
+          xcodebuild test-without-building -project ShadowNote.xcodeproj -scheme ShadowNote -destination "id=$UDID" -only-testing:ShadowNoteUITests/SmokeTests/testOpenAPageAndWrite -derivedDataPath build-sim -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900 -default-test-execution-time-allowance 900 2>&1 | grep --line-buffered -E " t = .*(Type|Tap|Wait for com.abdullah|retry)|error: -|Test Case|TEST METER"
+          kill $W
+          exit 0
