@@ -823,6 +823,31 @@ final class SmokeTests: XCTestCase {
         XCTAssertNil(wrong, "text checks")
     }
 
+    func testDragTrace() throws { // TRACE-TEST
+        continueAfterFailure = true
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-uitest-tree"]
+        app.launch()
+        _ = app.wait(for: .runningForeground, timeout: 90)
+        sleep(4)
+        let a = app.staticTexts["Test PDF"].firstMatch, b = app.staticTexts["Test page"].firstMatch, c = app.staticTexts["Chemistry"].firstMatch
+        XCTAssertTrue(a.waitForExistence(timeout: 20))
+        func tell(_ n: String) {
+            sleep(1)
+            let t = app.descendants(matching: .any)["dragTrace"].firstMatch
+            XCTFail("TRACE \(n) y \(a.frame.minY) \(b.frame.minY): " + (t.exists ? t.label : "no trace"))
+            Self.shot(app, "trace-" + n)
+        }
+        tell("start")
+        a.press(forDuration: 1, thenDragTo: b)
+        tell("page")
+        c.press(forDuration: 1, thenDragTo: app.staticTexts["Exams"].firstMatch)
+        tell("book")
+        c.press(forDuration: 1.2)
+        tell("still")
+    } // TRACE-END
+
     /// Hold a page, section, book or bag and drag it to another place.
     func testDragInLists() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
