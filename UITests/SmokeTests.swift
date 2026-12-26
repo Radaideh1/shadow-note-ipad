@@ -752,7 +752,8 @@ final class SmokeTests: XCTestCase {
         let app = Self.launch()
         let section = app.staticTexts["Text week"].firstMatch
         XCTAssertTrue(section.waitForExistence(timeout: 20))
-        section.tap()
+        // sections open and close with a tap: only tap it when its pages are not showing
+        if !app.staticTexts["White table page"].firstMatch.waitForExistence(timeout: 5) { section.tap() }
         let titles = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'wrong: '"))
         let page = app.staticTexts["Text checks passed"].firstMatch
         if !page.waitForExistence(timeout: 8) { XCTFail("text checks: " + titles.allElementsBoundByIndex.map(\.label).joined(separator: " | ")); return }

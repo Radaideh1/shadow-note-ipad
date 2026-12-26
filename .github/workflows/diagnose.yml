@@ -7,6 +7,9 @@ on:
       only:
         description: "screen: only the tests on the screen"
         default: ""
+      tests:
+        description: "the tests on the screen (JSON list)"
+        default: '["testTables","testFormulas","testLassoTypeAndPaste"]'
 
 jobs:
   core:
@@ -38,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [testTables, testFormulas, testLassoTypeAndPaste]
+        test: ${{ fromJSON(inputs.tests) }}
     name: screen ${{ matrix.test }}
     # (the Apple silicon machines are often all taken)
     runs-on: macos-15-intel
