@@ -6,9 +6,9 @@ final class SmokeTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     /// Start the app with test notes and wait until it is really up (the CI simulator can be slow to start it).
-    static func launch() -> XCUIApplication {
+    static func launch(_ more: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-uitest"]
+        app.launchArguments = ["-uitest"] + more
         app.launch()
         _ = app.wait(for: .runningForeground, timeout: 90)
         sleep(4)
