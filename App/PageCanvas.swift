@@ -1763,6 +1763,7 @@ extension PageCanvasHost {
     private func beginTextEdit(id: String?, html: String, frame: CGRect, tapAt: CGPoint?, made: Bool = false) {
         endTextEdit()
         guard doc != nil, !reading else { return }
+        if titleEditing { state?.titleDoneRequest += 1 } // it would keep the keyboard
         deselectPicture()
         deselectBlock()
         // what is pasted goes in as a change, so Undo takes it out again
@@ -1935,6 +1936,13 @@ extension PageCanvasHost {
         if textBox == nil { insertTextBox(html: nil) }
         textBox?.insertTable(rows: rows, cols: cols)
         textBox?.words.becomeFirstResponder()
+        // the menu that closes can hand the keyboard back to what had it before
+        let box = textBox
+        for delay in [0.3, 0.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak box] in
+                if let box, self?.textBox === box, !box.words.isFirstResponder { box.words.becomeFirstResponder() }
+            }
+        }
     }
 
     func formulaAtCursor() -> EquationEdit? { textBox?.formulaAtCursor() }

@@ -120,6 +120,10 @@ enum TextSelfCheck {
         // a copy has a picture of its own
         let copy = TextPictureStore.adopt(own)
         yes(TextPictures.tags(copy).count == 1 && !copy.contains(id), "copied picture")
+        // the font of words stays, however its name is quoted
+        let font = "<div dir=\"auto\" data-id=\"f1\"><span style=\"font-family:'Calibri'\">abc</span></div>"
+        same(RichText.html(from: RichText.attributed(font)), font, "font of words")
+        same(RichText.html(from: RichText.attributed(font.replacingOccurrences(of: "'", with: "&quot;"))), font, "font in other quotes")
         // OneNote's boxes: the size of an empty line stays
         let o = picturePage(picture).blocks[1]
         let e = BoxEditor(html: o["html"]?.string ?? "", width: 460, look: BoxLook(light: false, block: o), direction: nil)

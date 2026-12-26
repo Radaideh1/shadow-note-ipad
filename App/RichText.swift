@@ -533,10 +533,12 @@ enum RichText {
 
     /// `style="color: #e5534b"` → `#e5534b`
     private static func cssValue(_ attrs: String, _ prop: String) -> String? {
-        guard let r = attrs.range(of: "(^|[\\s;\"'])\(prop)\\s*:\\s*([^;\"']+)", options: .regularExpression) else { return nil }
+        // (a font's name stands in quotes of its own: font-family:'Calibri')
+        let attrs = attrs.replacingOccurrences(of: "&quot;", with: "'")
+        guard let r = attrs.range(of: "(^|[\\s;\"'])\(prop)\\s*:\\s*[\"']?([^;\"']+)", options: .regularExpression) else { return nil }
         let decl = String(attrs[r])
         guard let colon = decl.firstIndex(of: ":") else { return nil }
-        return decl[decl.index(after: colon)...].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "&quot;", with: "")
+        return decl[decl.index(after: colon)...].trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n\"'"))
     }
 
     /// `#abc` → `#aabbcc`; `rgb(…)` → `#aabbcc`; see-through colours stay as they are, invisible ones are dropped
