@@ -25,6 +25,7 @@ struct Ribbon: View {
     @State private var templatesOpen = false
     @State private var textColourOpen = false
     @State private var highlightOpen = false
+    @State private var tableOpen = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -42,6 +43,7 @@ struct Ribbon: View {
                     case "home": home
                     case "insert": insert
                     case "view": viewTab
+                    case "table": TableTab()
                     default: draw
                     }
                 }
@@ -82,6 +84,7 @@ struct Ribbon: View {
         } label: { PickerFace(text: sizeText(t.size), width: 58) }
         .accessibilityLabel("Font size")
         Sep()
+        RibbonToggle("Copy text style", symbol: "paintbrush", isOn: Binding(get: { editor.painting }, set: { _ in editor.paint() }))
         RibbonToggle("Bold", symbol: "bold", isOn: Binding(get: { t.bold }, set: { _ in editor.format(.bold) }))
         RibbonToggle("Italic", symbol: "italic", isOn: Binding(get: { t.italic }, set: { _ in editor.format(.italic) }))
         RibbonToggle("Underline", symbol: "underline", isOn: Binding(get: { t.underline }, set: { _ in editor.format(.underline) }))
@@ -120,6 +123,7 @@ struct Ribbon: View {
         .accessibilityLabel("Paragraph style")
         RibbonButton("To-do checkbox", symbol: "checkmark.square") { editor.format(.todo) }
         Sep()
+        AlignButtons()
         DirButton(label: "Auto", help: "Direction follows the first letter", on: t.editing && t.direction == "auto") { editor.format(.direction("auto")) }
         DirButton(label: "RTL", help: "Right to left", on: t.direction == "rtl") { editor.format(.direction("rtl")) }
         DirButton(label: "LTR", help: "Left to right", on: t.direction == "ltr") { editor.format(.direction("ltr")) }
@@ -132,6 +136,14 @@ struct Ribbon: View {
     @ViewBuilder private var insert: some View {
         Group {
             RibbonButton("Text box", symbol: "character.textbox", showsLabel: true) { editor.insertTextBox() }
+            RibbonButton("Table", symbol: "tablecells", showsLabel: true) { tableOpen = true }
+                .popover(isPresented: $tableOpen, arrowEdge: .top) {
+                    TableSizePicker { rows, cols in
+                        tableOpen = false
+                        editor.insertTable(rows: rows, cols: cols)
+                    }
+                }
+            RibbonButton("Equation", symbol: "function", showsLabel: true) { editor.openEquation() }
             PhotosPicker(selection: $picture, matching: .images) {
                 RibbonFace(symbol: "photo", label: "Picture", showsLabel: true, on: false)
             }

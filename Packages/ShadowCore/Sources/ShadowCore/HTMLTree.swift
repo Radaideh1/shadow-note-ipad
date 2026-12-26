@@ -69,9 +69,9 @@ public final class HTMLNode {
     init(tag: String) { self.tag = tag }
 
     func hasClass(_ c: String) -> Bool { (attrs["class"] ?? "").split(separator: " ").contains { $0 == c } }
-    var css: [String: String] { HTML.styles(attrs["style"] ?? "") }
+    public var css: [String: String] { HTML.styles(attrs["style"] ?? "") }
 
-    var allText: String { tag.isEmpty ? text : kids.map { $0.tag == "br" ? "\n" : $0.allText }.joined() }
+    public var allText: String { tag.isEmpty ? text : kids.map { $0.tag == "br" ? "\n" : $0.allText }.joined() }
 
     func find(_ name: String) -> HTMLNode? {
         if tag == name { return self }
@@ -186,6 +186,9 @@ public enum HTML {
         for u in s.unicodeScalars where isLetter(u) && !(0xE000...0xF8FF).contains(u.value) { if isArabic(u) { ar += 1 } else { latin += 1 } }
         return (ar, latin)
     }
+
+    /// Does its first letter run from the right? nil: it has no letters.
+    public static func startsArabic(_ s: String) -> Bool? { s.unicodeScalars.first(where: isLetter).map(isArabic) }
 
     public static func mostlyArabic(_ s: String) -> Bool { let n = count(s); return n.arabic > n.latin }
 

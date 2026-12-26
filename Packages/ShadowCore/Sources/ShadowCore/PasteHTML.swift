@@ -256,7 +256,23 @@ public enum PasteHTML {
         }
     }
 
-    static func link(_ url: String) -> String { "<a href=\"\(HTML.escape(url))\" target=\"_blank\" rel=\"noopener\">" }
+    /// The formulas written in a text, `\\( … \\)` and `\\[ … \\]` (also with doubled backslashes).
+    public static func formulas(in text: String) -> [(range: NSRange, tex: String, display: Bool)] {
+        math.all(text).compactMap { m in
+            let tex = (m[2] + m[3]).trimmed
+            return tex.isEmpty ? nil : (m.range, tex, !m[3].isEmpty)
+        }
+    }
+
+    /// For other programs: no ids, and the lines of a table are seen.
+    public static func forOthers(_ html: String) -> String {
+        ids.replace(html, with: "").replacingOccurrences(of: "<table", with: "<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" style=\"border-collapse:collapse\"")
+    }
+    private static let ids = Re(#" (data-id|contenteditable)="[^"]*""#), lineIds = Re(#" data-id="(?!x-)[^"]*""#)
+    /// Pasted lines get ids of their own.
+    public static func withoutIds(_ html: String) -> String { lineIds.replace(html, with: "") }
+
+    public static func link(_ url: String) -> String { "<a href=\"\(HTML.escape(url))\" target=\"_blank\" rel=\"noopener\">" }
 
     private static func write(_ pieces: [(look: Look, html: String)]) -> String {
         var joined: [(look: Look, html: String)] = []

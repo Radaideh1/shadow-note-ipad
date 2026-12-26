@@ -266,12 +266,12 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private var shapePreview: CAShapeLayer?
 
     // text boxes: tap one with a finger to type in it (Home has the formatting)
-    private var textBox: TextBoxView?
+    private var textBox: BoxEditor?
     private var editingBlock: String?
     /// where the box being edited is, in page units (its height follows the text)
     private var editingFrame: CGRect?
-    private var textChanged = false
-    private var textScale: CGFloat = 0
+    /// the direction chosen with Ctrl+Shift for the next text box
+    private var nextDirection: String?
     private var keyboardTop: CGFloat?
 
     var onSaved: (() -> Void)?
@@ -772,6 +772,7 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
     private func beginTitleEdit() {
         let paperColour = doc?.paper["bg"]?.string.flatMap { InkConvert.color(hex: $0) } ?? PageTheme.paper
         titleEditing = true
+        state?.titleRTL = nil
         state?.titleEdit = PageState.TitleEdit(frame: titleFrame(), fontSize: 28 * canvas.zoomScale, text: headTitle,
                                              paper: Color(uiColor: paperColour),
                                              ink: paperColour.lightness > 0.5 ? Color(rgb: 0x1d1d1f) : Color(rgb: 0xeeeef0))
@@ -978,7 +979,6 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         if g === touchWatch || other === touchWatch || g === penInk || other === penInk { return true }
         if g === wheelPress || other === wheelPress || g === hlPreview || other === hlPreview || g === titleTap || other === titleTap { return true }
         if g === pictureTap || other === pictureTap { return true }
-        if g.view is TextBoxView { return true }
         return isRulerGesture(g) && isRulerGesture(other)
     }
 
@@ -1015,8 +1015,8 @@ final class PageCanvasHost: UIView, PKCanvasViewDelegate, UIPencilInteractionDel
         g.rotation = 0
     }
 
-    func undo() { if let tv = textBox { tv.undoManager?.undo(); textDidChange() } else { deselectInk(); canvas.undoManager?.undo() } }
-    func redo() { if let tv = textBox { tv.undoManager?.redo(); textDidChange() } else { deselectInk(); canvas.undoManager?.redo() } }
+    func undo() { if let b = textBox { b.undo() } else { deselectInk(); canvas.undoManager?.undo() } }
+    func redo() { if let b = textBox { b.redo() } else { deselectInk(); canvas.undoManager?.redo() } }
 
     /// Double-tap on the Apple Pencil: eraser and back.
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
@@ -1740,63 +1740,44 @@ extension PageCanvasHost {
 
 // MARK: - text boxes: type, format (Home tab), lists, to-dos, links
 
-/// The box you type in. It sits over the page at the text box's place and zooms with it.
-final class TextBoxView: UITextView {
-    init() {
-        super.init(frame: .zero, textContainer: nil)
-        backgroundColor = .clear
-        isScrollEnabled = false
-        textContainerInset = .zero
-        textContainer.lineFragmentPadding = 0
-        layer.borderColor = PageTheme.guide.withAlphaComponent(0.85).cgColor
-        layer.cornerRadius = 3
-        clipsToBounds = false
-        accessibilityIdentifier = "textBox"
-        accessibilityLabel = "Text box"
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-}
-
-extension PageCanvasHost: UITextViewDelegate {
+extension PageCanvasHost {
     private var lightText: Bool { paper.isLightPage }
 
-    /// Open a text box for typing (`id` nil: a new box).
-    private func beginTextEdit(id: String?, html: String, frame: CGRect, tapAt: CGPoint?) {
+    /// Open a text box for typing (`id` nil: a new box). `made`: it has words already that are not on the page yet.
+    private func beginTextEdit(id: String?, html: String, frame: CGRect, tapAt: CGPoint?, made: Bool = false) {
         endTextEdit()
         guard doc != nil, !reading else { return }
         deselectPicture()
         deselectBlock()
-        let tv = TextBoxView()
-        tv.delegate = self
-        let text = NSMutableAttributedString(attributedString: RichText.attributed(html, lightPage: lightText))
-        tv.attributedText = text
-        tv.typingAttributes = RichText.styled([.snPara: "div", .snDir: "auto"], light: lightText)
-        if text.length > 0 {
-            var a = text.attributes(at: text.length - 1, effectiveRange: nil)
-            a.removeValue(forKey: .snMarker)
-            a.removeValue(forKey: .snLink)
-            tv.typingAttributes = RichText.styled(a, light: lightText)
+        // what is pasted goes in as a change, so Undo takes it out again
+        let b = BoxEditor(html: made ? "" : html, width: frame.width, light: lightText, direction: id == nil ? nextDirection : nil)
+        nextDirection = nil
+        b.pageId = pageId
+        b.onSize = { [weak self, weak b] in
+            guard let self, let b, self.textBox === b, var f = self.editingFrame else { return }
+            f.size = b.bounds.size
+            self.editingFrame = f
+            self.layoutTextBox()
         }
-        let todo = UITapGestureRecognizer(target: self, action: #selector(textBoxTapped(_:)))
-        todo.cancelsTouchesInView = false
-        todo.delegate = self
-        tv.addGestureRecognizer(todo)
+        b.onState = { [weak self] in self?.updateTextState() }
+        b.onCaret = { [weak self] in self?.keepCaretVisible() }
+        b.onNotice = { [weak self] in self?.editor?.notice = $0 }
+        b.onEquation = { [weak self] in self?.editor?.equation = $0 }
+        b.onScroll = { [weak self] in self?.scrollOverText($0) }
+        b.painting = { [weak self] in self?.editor?.painting == true }
+        b.onPainted = { [weak self] in self?.editor?.painting = false }
+        b.onPasteElse = { [weak self] in self?.pasteAnything(at: nil) }
 
-        textBox = tv
+        textBox = b
         editingBlock = id ?? newId()
-        editingFrame = frame
-        textChanged = false
-        textScale = 0
+        editingFrame = CGRect(origin: frame.origin, size: b.bounds.size)
         paper.hideBlock(id)
-        insertSubview(tv, aboveSubview: a11y)
-        fitTextBox()
+        insertSubview(b, aboveSubview: a11y)
         layoutTextBox(sharpen: true)
-        tv.becomeFirstResponder()
-        if let tapAt, let pos = tv.closestPosition(to: tv.convert(tapAt, from: self)) {
-            tv.selectedTextRange = tv.textRange(from: pos, to: pos)
-        } else {
-            tv.selectedRange = NSRange(location: (tv.text as NSString).length, length: 0)
+        b.words.becomeFirstResponder()
+        if made { b.fill(html: html) } else if let tapAt {
+            let p = b.convert(tapAt, from: self)
+            b.go(b.layout.spot(at: p), .at(p))
         }
         editor?.activate(self)
         updateTextState()
@@ -1804,19 +1785,19 @@ extension PageCanvasHost: UITextViewDelegate {
 
     /// Close the box you are typing in and keep what you wrote (with Undo).
     func endTextEdit() {
-        guard let tv = textBox, let id = editingBlock else { return }
-        let html = RichText.html(from: tv.attributedText)
-        let changed = textChanged
+        guard let b = textBox, let id = editingBlock else { return }
+        let changed = b.changed
+        let html = changed ? b.finish() : ""
         let frame = editingFrame
         textBox = nil
         editingBlock = nil
         editingFrame = nil
-        textChanged = false
-        tv.delegate = nil
-        tv.resignFirstResponder()
-        tv.removeFromSuperview()
+        b.words.delegate = nil
+        b.words.resignFirstResponder()
+        b.removeFromSuperview()
         paper.hideBlock(nil)
         if isActive, editor?.text.editing == true { editor?.text = TextState() }
+        if editor?.painting == true { editor?.painting = false }
         guard changed, let d = doc else { return }
         let old = d.blocks
         var new = old
@@ -1826,6 +1807,8 @@ extension PageCanvasHost: UITextViewDelegate {
             } else {
                 var m = old[i].object ?? [:]
                 m["html"] = .string(html)
+                // a box with a table can have become wider
+                if let f = frame, abs(max(60, m["w"]?.double ?? 300) - Double(f.width)) > 0.6 { m["w"] = .number(Double(f.width.rounded())) }
                 new[i] = .object(m)
             }
         } else if !html.isEmpty, let f = frame {
@@ -1836,6 +1819,22 @@ extension PageCanvasHost: UITextViewDelegate {
         let name = new.count < old.count ? "Delete text" : new.count > old.count ? "Add text" : "Typing"
         setBlocks(new, undoTo: old, name: name)
         saveNow()
+    }
+
+    /// A finger dragged up or down over the box you type in scrolls the page under it.
+    private func scrollOverText(_ g: UIPanGestureRecognizer) {
+        let d = g.translation(in: self)
+        g.setTranslation(.zero, in: self)
+        let most = max(0, canvas.contentSize.height - canvas.bounds.height)
+        func to(_ y: CGFloat) -> CGPoint { CGPoint(x: canvas.contentOffset.x, y: min(max(0, y), most)) }
+        switch g.state {
+        case .changed: canvas.setContentOffset(to(canvas.contentOffset.y - d.y), animated: false)
+        case .ended:
+            let v = g.velocity(in: self).y
+            if abs(v) > 300 { canvas.setContentOffset(to(canvas.contentOffset.y - v * 0.25), animated: true) }
+            visibleChanged(settled: true)
+        default: break
+        }
     }
 
     /// The page's text boxes, with undo and redo (on the same Undo as the ink).
@@ -1867,8 +1866,7 @@ extension PageCanvasHost: UITextViewDelegate {
         let w = min(520, max(200, v.width * 0.7))
         let x = max(8, v.midX - w / 2)
         let y = v.minY + max(20, v.height * 0.28)
-        beginTextEdit(id: nil, html: html ?? "", frame: CGRect(x: x, y: y, width: w, height: 28), tapAt: nil)
-        if html != nil { textChanged = true }
+        beginTextEdit(id: nil, html: html ?? "", frame: CGRect(x: x, y: y, width: w, height: 28), tapAt: nil, made: html != nil)
     }
 
     /// A cursor at this place on the page, ready to type (with `html` already in the box: pasted words).
@@ -1876,60 +1874,56 @@ extension PageCanvasHost: UITextViewDelegate {
         guard doc != nil, !reading else { return }
         let right = max(visibleRect.maxX, p.x + 1)
         let w = min(520, max(200, right - p.x - 16))
-        beginTextEdit(id: nil, html: html ?? "", frame: CGRect(x: max(4, p.x), y: max(4, p.y - 14), width: w, height: 28), tapAt: nil)
-        if html != nil { textChanged = true }
+        beginTextEdit(id: nil, html: html ?? "", frame: CGRect(x: max(4, p.x), y: max(4, p.y - 14), width: w, height: 28), tapAt: nil, made: html != nil)
     }
 
     /// Type this where the cursor is (or in a new box).
     func insertText(_ s: String) {
-        guard let tv = textBox else { insertTextBox(html: RichText.escape(s)); return }
-        textChanged = true
-        tv.insertText(s)
+        guard let b = textBox else { insertTextBox(html: "<div dir=\"auto\">" + RichText.escape(s) + "</div>"); return }
+        b.insert(words: s)
     }
 
     /// A link to a page (or to one line on it), like the web app's link chips.
     func insertLink(page: String, block: String, label: String) {
-        let tag = "<a class=\"nlink\" contenteditable=\"false\" data-p=\"\(page)\" data-b=\"\(block)\" href=\"#\">"
-        guard let tv = textBox else { insertTextBox(html: tag + RichText.escape(label) + "</a>&nbsp;"); return }
-        textChanged = true
-        var a = tv.typingAttributes
-        a.removeValue(forKey: .snMarker)
-        var la = a
-        la[.snLink] = tag
-        let s = NSMutableAttributedString(string: label, attributes: RichText.styled(la, light: lightText))
-        s.append(NSAttributedString(string: " ", attributes: RichText.styled(a, light: lightText)))
-        let r = tv.selectedRange
-        tv.textStorage.replaceCharacters(in: r, with: s)
-        tv.selectedRange = NSRange(location: r.location + s.length, length: 0)
-        textDidChange()
+        if textBox == nil { insertTextBox(html: nil) }
+        textBox?.insertLink(tag: "<a class=\"nlink\" contenteditable=\"false\" data-p=\"\(page)\" data-b=\"\(block)\" href=\"#\">", label: label)
+    }
+
+    /// Insert › Table: where the cursor is, or in a new text box.
+    func insertTable(rows: Int, cols: Int) {
+        guard doc != nil, !reading else { return }
+        if textBox == nil { insertTextBox(html: nil) }
+        textBox?.insertTable(rows: rows, cols: cols)
+        textBox?.words.becomeFirstResponder()
+    }
+
+    func formulaAtCursor() -> EquationEdit? { textBox?.formulaAtCursor() }
+
+    /// The equation window was closed with Done.
+    func putEquation(_ e: EquationEdit) {
+        if textBox == nil { insertTextBox(html: nil) }
+        textBox?.putEquation(e)
+        textBox?.words.becomeFirstResponder()
+    }
+
+    /// Ctrl+Shift: the direction of the lines you are in, or of the next text box.
+    func setDirection(_ d: String) {
+        if titleEditing { state?.titleRTL = d == "rtl"; return }
+        if let b = textBox { b.format(.direction(d)); return }
+        guard setup?.tool == .type, !reading else { return }
+        nextDirection = d
+        editor?.notice = d == "rtl" ? "The next text box runs from the right" : "The next text box runs from the left"
     }
 
     // MARK: where the box is
 
-    /// The box's height follows its text.
-    private func fitTextBox() {
-        guard let tv = textBox, var f = editingFrame else { return }
-        let h = max(28, ceil(tv.sizeThatFits(CGSize(width: f.width, height: .greatestFiniteMagnitude)).height))
-        if abs(h - f.height) > 0.5 { f.size.height = h; editingFrame = f }
-    }
-
     /// Keep the box over its place on the page while scrolling and zooming; `sharpen` draws its text sharp again.
     func layoutTextBox(sharpen: Bool = false) {
-        guard let tv = textBox, let f = editingFrame else { return }
+        guard let b = textBox, let f = editingFrame else { return }
         let z = max(canvas.zoomScale, 0.01)
-        tv.transform = .identity
-        tv.bounds = CGRect(x: 0, y: 0, width: f.width, height: f.height)
-        tv.transform = CGAffineTransform(scaleX: z, y: z)
-        tv.center = screenPoint(Double(f.midX), Double(f.midY))
-        tv.layer.borderWidth = 1.5 / z
-        if sharpen || textScale == 0 {
-            let s = PaperView.textScale(z, size: f.size)
-            if s != textScale {
-                textScale = s
-                func walk(_ v: UIView) { v.contentScaleFactor = s; v.subviews.forEach(walk) }
-                walk(tv)
-            }
-        }
+        b.transform = CGAffineTransform(scaleX: z, y: z)
+        b.center = screenPoint(Double(f.midX), Double(f.midY))
+        b.setZoom(z, sharpen: sharpen)
     }
 
     @objc fileprivate func keyboardChanged(_ n: Notification) {
@@ -1943,306 +1937,26 @@ extension PageCanvasHost: UITextViewDelegate {
 
     /// Scroll the page a little when the line you type in would be under the keyboard.
     private func keepCaretVisible() {
-        guard let tv = textBox, let top = keyboardTop, let pos = tv.selectedTextRange?.end else { return }
+        guard let tv = textBox?.words, let top = keyboardTop, let pos = tv.selectedTextRange?.end else { return }
         let caret = convert(tv.caretRect(for: pos), from: tv)
         let over = caret.maxY + 28 - top
         if over > 0 { canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: canvas.contentOffset.y + over), animated: true) }
     }
 
-    // MARK: typing
-
-    func textViewDidChange(_ textView: UITextView) {
-        textChanged = true
-        textDidChange()
-    }
-
-    /// After any change: bullets and numbers right, box height, Home tab.
-    private func textDidChange() {
-        guard let tv = textBox else { return }
-        if tv.markedTextRange == nil {
-            let sel = tv.selectedRange
-            let r = RichText.renumber(tv.textStorage, light: lightText, cursor: sel.location)
-            if r.changed { tv.selectedRange = NSRange(location: max(0, sel.location + r.shift), length: sel.length) }
-        }
-        fitTextBox()
-        layoutTextBox()
-        keepCaretVisible()
-        updateTextState()
-    }
-
-    func textViewDidChangeSelection(_ textView: UITextView) {
-        guard let tv = textBox, textView === tv else { return }
-        // never type inside a bullet, number or to-do box, and never into a link chip
-        let s = tv.textStorage
-        let sel = tv.selectedRange
-        let line = (s.string as NSString).lineRange(for: NSRange(location: min(sel.location, s.length), length: 0))
-        let mk = RichText.markerLength(s, line: line)
-        if mk > 0, sel.length == 0, sel.location < line.location + mk {
-            tv.selectedRange = NSRange(location: line.location + mk, length: 0)
-            return
-        }
-        var t = tv.typingAttributes
-        if t[.snMarker] != nil || t[.snLink] != nil {
-            t.removeValue(forKey: .snMarker)
-            t.removeValue(forKey: .snLink)
-            tv.typingAttributes = RichText.styled(t, light: lightText)
-        }
-        updateTextState()
-    }
-
-    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        guard let tv = textBox, textView === tv, tv.markedTextRange == nil else { return true }
-        let s = tv.textStorage
-        let ns = s.string as NSString
-        let line = ns.lineRange(for: NSRange(location: min(range.location, ns.length), length: 0))
-        let mk = RichText.markerLength(s, line: line)
-        var a: [NSAttributedString.Key: Any] = line.length > 0 && line.location < s.length ? s.attributes(at: line.location, effectiveRange: nil) : tv.typingAttributes
-        a.removeValue(forKey: .snMarker)
-        a.removeValue(forKey: .snLink)
-        let para = a[.snPara] as? String ?? "div"
-        let isList = para == "ul" || para == "ol"
-        var content = line
-        if content.length > 0, ns.character(at: content.location + content.length - 1) == 10 { content.length -= 1 }
-
-        // backspace into a bullet or a to-do box: the line leaves the list / loses the box
-        if text.isEmpty, range.length > 0, mk > 0, range.location < line.location + mk {
-            textChanged = true
-            if isList {
-                setParagraphs([line]) { $0[.snPara] = "div"; $0.removeValue(forKey: .snLevel) }
-            } else {
-                s.replaceCharacters(in: NSRange(location: line.location, length: mk), with: "")
-                tv.selectedRange = NSRange(location: line.location, length: 0)
-                textDidChange()
-            }
-            return false
-        }
-        guard text == "\n" else { return true }
-        textChanged = true
-        // return on an empty list line ends the list
-        if isList, content.length <= mk {
-            setParagraphs([line]) { $0[.snPara] = "div"; $0.removeValue(forKey: .snLevel) }
-            return false
-        }
-        var hasTodo = false
-        for i in 0..<mk {
-            let m = s.attribute(.snMarker, at: line.location + i, effectiveRange: nil) as? String
-            if m == "todo0" || m == "todo1" { hasTodo = true }
-        }
-        let heading = ["h1", "h2", "h3"].contains(para)
-        guard hasTodo || heading else { return true }
-        // a to-do line gives the next line a new box; after a heading comes normal text
-        a.removeValue(forKey: .snPid)
-        var next = a
-        if heading { next[.snPara] = "div" }
-        let ins = NSMutableAttributedString(string: "\n", attributes: RichText.styled(a, light: lightText))
-        if hasTodo {
-            var m = next
-            m[.snMarker] = "todo0"
-            ins.append(NSAttributedString(string: RichText.todoOff, attributes: RichText.styled(m, light: lightText)))
-        }
-        s.replaceCharacters(in: range, with: ins)
-        tv.selectedRange = NSRange(location: range.location + ins.length, length: 0)
-        tv.typingAttributes = RichText.styled(next, light: lightText)
-        textDidChange()
-        return false
-    }
-
-    /// A tap on a to-do box ticks it.
-    @objc fileprivate func textBoxTapped(_ g: UITapGestureRecognizer) {
-        guard let tv = textBox, g.state == .ended else { return }
-        let p = g.location(in: tv)
-        guard let pos = tv.closestPosition(to: p) else { return }
-        let i = tv.offset(from: tv.beginningOfDocument, to: pos)
-        let s = tv.textStorage
-        for j in [i, i - 1, i - 2] where j >= 0 && j < s.length {
-            guard let m = s.attribute(.snMarker, at: j, effectiveRange: nil) as? String, m == "todo0" || m == "todo1" else { continue }
-            // the box itself, not the space after it
-            var k = j
-            if (s.string as NSString).character(at: k) == 0x00a0, k > 0 { k -= 1 }
-            var a = s.attributes(at: k, effectiveRange: nil)
-            let on = m == "todo0"
-            a[.snMarker] = on ? "todo1" : "todo0"
-            s.replaceCharacters(in: NSRange(location: k, length: 1), with: NSAttributedString(string: on ? "☑" : "☐", attributes: RichText.styled(a, light: lightText)))
-            if k + 1 < s.length, s.attribute(.snMarker, at: k + 1, effectiveRange: nil) != nil {
-                s.addAttribute(.snMarker, value: on ? "todo1" : "todo0", range: NSRange(location: k + 1, length: 1))
-            }
-            textChanged = true
-            return
-        }
-    }
-
-    // MARK: the Home tab
+    // MARK: the Home and Table tabs
 
     func format(_ c: TextCommand) {
-        guard let tv = textBox else {
+        guard let b = textBox else {
             editor?.notice = "Tap a text box first — or Insert › Text box"
             return
         }
-        textChanged = true
-        switch c {
-        case .bold: toggleInline(.snB)
-        case .italic: toggleInline(.snI)
-        case .underline: toggleInline(.snU)
-        case .strike: toggleInline(.snS)
-        case .family(let f): setInline(.snFamily, f == RichText.defaultFamily ? nil : f)
-        case .size(let v): setInline(.snSize, v)
-        case .color(let hex): setInline(.snColor, hex)
-        case .highlight(let hex): setInline(.snBg, hex)
-        case .bullets, .numbers:
-            let kind = c == .bullets ? "ul" : "ol"
-            let lines = currentLines()
-            let all = lines.allSatisfy { lineAttrs($0)[.snPara] as? String == kind }
-            setParagraphs(lines) { a in
-                if all { a[.snPara] = "div"; a.removeValue(forKey: .snLevel) } else { a[.snPara] = kind; a[.snLevel] = max(1, a[.snLevel] as? Int ?? 1) }
-            }
-        case .indent, .outdent:
-            let lines = currentLines()
-            guard lines.contains(where: { ["ul", "ol"].contains(lineAttrs($0)[.snPara] as? String ?? "") }) else {
-                editor?.notice = "Indent works on bullet and numbered lists"
-                return
-            }
-            setParagraphs(lines) { a in
-                guard let p = a[.snPara] as? String, p == "ul" || p == "ol" else { return }
-                let l = (a[.snLevel] as? Int ?? 1) + (c == .indent ? 1 : -1)
-                if l < 1 { a[.snPara] = "div"; a.removeValue(forKey: .snLevel) } else { a[.snLevel] = min(l, 6) }
-            }
-        case .paragraph(let kind):
-            setParagraphs(currentLines()) { a in a[.snPara] = kind; a.removeValue(forKey: .snLevel) }
-        case .direction(let d):
-            setParagraphs(currentLines()) { a in a[.snDir] = d }
-        case .todo: toggleTodo()
-        case .clear:
-            for k in [NSAttributedString.Key.snB, .snI, .snU, .snS, .snCode, .snColor, .snBg, .snSize, .snFamily, .snSub, .snSup] { setInline(k, nil) }
-            setParagraphs(currentLines()) { a in a[.snPara] = "div"; a.removeValue(forKey: .snLevel) }
-        case .copyLink: copyLineLink()
-        }
-        _ = tv
-        textDidChange()
-    }
-
-    /// The lines the cursor or selection is in.
-    private func currentLines() -> [NSRange] {
-        guard let tv = textBox else { return [] }
-        return RichText.paragraphs(in: tv.textStorage, touching: tv.selectedRange)
-    }
-
-    private func lineAttrs(_ line: NSRange) -> [NSAttributedString.Key: Any] {
-        guard let tv = textBox else { return [:] }
-        return line.length > 0 && line.location < tv.textStorage.length ? tv.textStorage.attributes(at: line.location, effectiveRange: nil) : tv.typingAttributes
-    }
-
-    /// Bold, italic…: on for all of the selection, or off if it all has it already (no selection: for what you type next).
-    private func toggleInline(_ key: NSAttributedString.Key) {
-        guard let tv = textBox else { return }
-        let r = tv.selectedRange
-        if r.length == 0 {
-            var t = tv.typingAttributes
-            if t[key] != nil { t.removeValue(forKey: key) } else { t[key] = true }
-            tv.typingAttributes = RichText.styled(t, light: lightText)
-            return
-        }
-        var all = true
-        tv.textStorage.enumerateAttribute(key, in: r, options: []) { v, _, _ in if v == nil { all = false } }
-        setInline(key, all ? nil : true)
-    }
-
-    private func setInline(_ key: NSAttributedString.Key, _ value: Any?) {
-        guard let tv = textBox else { return }
-        let r = tv.selectedRange
-        if r.length == 0 {
-            var t = tv.typingAttributes
-            if let value { t[key] = value } else { t.removeValue(forKey: key) }
-            tv.typingAttributes = RichText.styled(t, light: lightText)
-            return
-        }
-        let s = tv.textStorage
-        s.beginEditing()
-        s.enumerateAttributes(in: r, options: []) { a, sub, _ in
-            var m = a
-            if let value { m[key] = value } else { m.removeValue(forKey: key) }
-            s.setAttributes(RichText.styled(m, light: lightText), range: sub)
-        }
-        s.endEditing()
-        tv.selectedRange = r
-    }
-
-    /// Change whole lines (lists, headings, direction), then put bullets and numbers right.
-    private func setParagraphs(_ lines: [NSRange], _ change: (inout [NSAttributedString.Key: Any]) -> Void) {
-        guard let tv = textBox else { return }
-        let s = tv.textStorage
-        let sel = tv.selectedRange
-        s.beginEditing()
-        for line in lines where line.length > 0 {
-            s.enumerateAttributes(in: line, options: []) { a, sub, _ in
-                var m = a
-                change(&m)
-                s.setAttributes(RichText.styled(m, light: lightText), range: sub)
-            }
-        }
-        s.endEditing()
-        var t = tv.typingAttributes
-        change(&t)
-        tv.typingAttributes = RichText.styled(t, light: lightText)
-        let r = RichText.renumber(s, light: lightText, cursor: sel.location)
-        tv.selectedRange = NSRange(location: max(0, min(s.length, sel.location + r.shift)), length: min(sel.length, max(0, s.length - sel.location - r.shift)))
-        textDidChange()
-    }
-
-    /// Add a to-do box to each line (after its bullet), or take it away.
-    private func toggleTodo() {
-        guard let tv = textBox else { return }
-        let s = tv.textStorage
-        let lines = currentLines()
-        var cursor = tv.selectedRange.location
-        for line in lines.reversed() {
-            var listLen = 0
-            while listLen < line.length, (s.attribute(.snMarker, at: line.location + listLen, effectiveRange: nil) as? String) == "list" { listLen += 1 }
-            var todoLen = 0
-            while listLen + todoLen < line.length,
-                  let m = s.attribute(.snMarker, at: line.location + listLen + todoLen, effectiveRange: nil) as? String, m.hasPrefix("todo") { todoLen += 1 }
-            let at = line.location + listLen
-            if todoLen > 0 {
-                s.replaceCharacters(in: NSRange(location: at, length: todoLen), with: "")
-                if at < cursor { cursor -= min(todoLen, cursor - at) }
-            } else {
-                var a = lineAttrs(line)
-                a.removeValue(forKey: .snLink)
-                a[.snMarker] = "todo0"
-                let box = NSAttributedString(string: RichText.todoOff, attributes: RichText.styled(a, light: lightText))
-                s.insert(box, at: at)
-                if at <= cursor { cursor += box.length }
-            }
-        }
-        tv.selectedRange = NSRange(location: max(0, min(cursor, s.length)), length: 0)
-    }
-
-    /// Home › Copy link: a link to the line the cursor is in (paste it with Insert › Paste link, here or in the web app).
-    private func copyLineLink() {
-        guard let tv = textBox, let page = pageId else { return }
-        let s = tv.textStorage
-        guard let line = currentLines().first, line.length > 0, line.location < s.length else {
-            editor?.notice = "Put the cursor in a line with words first"
-            return
-        }
-        var pid: String?
-        s.enumerateAttribute(.snPid, in: line, options: []) { v, _, stop in if let v = v as? String { pid = v; stop.pointee = true } }
-        let id = pid ?? newId()
-        if pid == nil { s.addAttribute(.snPid, value: id, range: line) }
-        UIPasteboard.general.string = "nlink:\(page)/\(id)"
-        editor?.notice = "Link to this line copied — Insert › Paste link puts it on any page"
+        b.format(c)
     }
 
     /// Show the look of the text at the cursor on the Home tab.
     private func updateTextState() {
-        guard let tv = textBox, isActive, let editor else { return }
-        let r = tv.selectedRange
-        let a: [NSAttributedString.Key: Any] = r.length > 0 && r.location < tv.textStorage.length ? tv.textStorage.attributes(at: r.location, effectiveRange: nil) : tv.typingAttributes
-        let para = a[.snPara] as? String ?? "div"
-        let st = TextState(editing: true, bold: a[.snB] != nil, italic: a[.snI] != nil, underline: a[.snU] != nil, strike: a[.snS] != nil,
-                           family: a[.snFamily] as? String ?? RichText.defaultFamily,
-                           size: a[.snSize] as? Double ?? (para == "h1" ? 28 : para == "h2" ? 23 : para == "h3" ? 20 : RichText.defaultSize),
-                           paragraph: para, direction: a[.snDir] as? String ?? "auto",
-                           color: a[.snColor] as? String, highlight: a[.snBg] as? String)
+        guard let b = textBox, isActive, let editor else { return }
+        let st = b.state
         if editor.text != st { editor.text = st }
     }
 }
@@ -2290,7 +2004,7 @@ extension PageCanvasHost {
     private func editBlock(_ id: String, tapAt: CGPoint?) {
         guard let html = block(id)?["html"]?.string, let frame = blockFrame(id) else { return }
         guard RichText.canEdit(html) else {
-            editor?.notice = "This text box has a table — change it in the web app"
+            editor?.notice = "This text box has a table inside a table — change it on the computer"
             return
         }
         deselectBlock()

@@ -90,7 +90,33 @@ enum Clip {
 
     static var hasSomething: Bool {
         let p = UIPasteboard.general
-        return p.contains(pasteboardTypes: [ink, part]) || p.hasStrings || p.hasImages
+        return p.contains(pasteboardTypes: [ink, part, text]) || p.hasStrings || p.hasImages
+    }
+
+    /// text of our own, with nothing lost (HTML of a text box)
+    static let text = "app.shadownote.text"
+
+    static var hasText: Bool { UIPasteboard.general.hasStrings || UIPasteboard.general.contains(pasteboardTypes: [text, "public.html"]) }
+
+    /// For us, for other programs, and as plain words.
+    static func setText(_ html: String, plain: String) { UIPasteboard.general.setItems([items(html, plain: plain)]) }
+
+    static func items(_ html: String, plain: String) -> [String: Any] {
+        [text: Data(html.utf8), "public.html": Data(("<meta charset=\"utf-8\">" + PasteHTML.forOthers(html)).utf8), "public.utf8-plain-text": plain]
+    }
+
+    /// The words on the clipboard as the HTML of a text box: our own text as it is; formatted text; Markdown and LaTeX,
+    /// as ChatGPT gives them; else plain words. `plain`: only the letters.
+    static func html(plain only: Bool) -> String? {
+        let p = UIPasteboard.general
+        let words = p.string ?? ""
+        if only { return words.isEmpty ? nil : Markdown.plainHTML(words) }
+        if let d = p.data(forPasteboardType: text), let s = String(data: d, encoding: .utf8) { return s }
+        var web: String?
+        if let d = p.data(forPasteboardType: "public.html") { web = String(data: d, encoding: .utf8) ?? String(data: d, encoding: .utf16) }
+        else { web = p.value(forPasteboardType: "public.html") as? String }
+        if words.isEmpty, web == nil { return nil }
+        return Markdown.pasted(text: words, html: web)
     }
 }
 
@@ -468,7 +494,7 @@ extension PageCanvasHost {
                 item[src.hasPrefix("data:image/png") ? "public.png" : "public.jpeg"] = d
             }
         } else if let html = o["html"]?.string {
-            item["public.utf8-plain-text"] = RichText.attributed(html).string
+            item.merge(Clip.items(html, plain: RichText.plain(html: html))) { a, _ in a }
         }
         UIPasteboard.general.setItems([item])
         editor?.notice = "Copied"
@@ -478,7 +504,7 @@ extension PageCanvasHost {
 
     /// Paste what is on the clipboard: ink, a picture, a template, a link or words. `at`: where you pressed, in page
     /// units (nil: the middle of what you see).
-    func pasteAnything(at spot: CGPoint?) {
+    func pasteAnything(at spot: CGPoint?, plain: Bool = false) {
         guard let d = doc, !reading else { return }
         endTextEdit()
         let p = UIPasteboard.general
@@ -515,13 +541,14 @@ extension PageCanvasHost {
         }
         // words before pictures: a web page or a document often puts both there
         // (a picture copied in a browser comes with its address: then the picture is meant)
-        if p.hasStrings, let text = p.string, !text.isEmpty, !(p.hasImages && text.hasPrefix("http") && !text.contains(" ")) {
+        if Clip.hasText {
+            let text = p.string ?? ""
             if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("nlink:") { editor?.pasteLink(at: at); return }
-            editor?.select(.type)
-            let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-            let html = lines.count == 1 ? RichText.escape(text) : lines.map { "<div>" + ($0.isEmpty ? "<br>" : RichText.escape($0)) + "</div>" }.joined()
-            typeHere(at, html: html)
-            return
+            if !(p.hasImages && text.hasPrefix("http") && !text.contains(" ")), let html = Clip.html(plain: plain), !html.isEmpty {
+                editor?.select(.type)
+                typeHere(at, html: html)
+                return
+            }
         }
         if p.hasImages, let image = p.image, let data = image.pngData() {
             insertPicture(data, at: at)
@@ -543,6 +570,8 @@ extension PageCanvasHost {
         let spot = menuSpot
         let paste = UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard"),
                              attributes: Clip.hasSomething ? [] : .disabled) { [weak self] _ in self?.pasteAnything(at: spot) }
-        return UIMenu(children: [paste])
+        let plain = UIAction(title: "Paste text only", image: UIImage(systemName: "doc.plaintext"),
+                             attributes: Clip.hasText ? [] : .hidden) { [weak self] _ in self?.pasteAnything(at: spot, plain: true) }
+        return UIMenu(children: [paste, plain])
     }
 }

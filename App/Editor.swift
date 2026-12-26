@@ -43,6 +43,32 @@ enum TextCommand: Equatable {
     case direction(String)
     case clear
     case copyLink
+    /// `left center right`; nil: by the direction
+    case align(String?)
+    case grow(Int)
+    /// copy how the text looks, and give that look to other text
+    case copyStyle, pasteStyle
+    case table(HTMLTable.Command)
+    case deleteTable
+    case select(TableSelection)
+}
+
+enum TableSelection { case table, row, column, cell }
+
+/// The table the cursor is in, for the Table tab.
+struct TableState: Equatable {
+    var rtl = false, plain = false, head = false
+    /// the chosen cell is a joined one; several cells are chosen
+    var joined = false, several = false
+    var shade: String?
+}
+
+/// The equation window: a new formula, or the one you tapped.
+struct EquationEdit: Identifiable {
+    let id = UUID()
+    var tex = ""
+    var own = false
+    var isNew = true
 }
 
 /// How the text under the cursor looks, for the Home tab.
@@ -55,6 +81,8 @@ struct TextState: Equatable {
     var direction = "auto"
     var color: String?
     var highlight: String?
+    var align: String?
+    var table: TableState?
 }
 
 /// The state the ribbon and the page share: tools, toggles, zoom and the page's paper.
@@ -88,6 +116,12 @@ final class Editor {
     var notice: String?
     /// the text box you are typing in (for the Home tab)
     var text = TextState()
+    /// the look was copied with the brush: the next text you select gets it
+    var painting = false
+    /// the equation window is open
+    var equation: EquationEdit?
+    /// counts up when a table was put in: the ribbon goes to the Table tab
+    private(set) var tableMade = 0
 
     func register(_ h: PageCanvasHost) {
         hosts.add(h)
@@ -252,6 +286,24 @@ final class Editor {
         guard let host else { return }
         host.format(c)
     }
+    /// The brush on Home: copies the look of the selected text (or the letter before the cursor), then waits for the text to give it to.
+    func paint() {
+        if painting { painting = false; return }
+        guard text.editing else { notice = "Tap a text box first — or Insert › Text box"; return }
+        host?.format(.copyStyle)
+        painting = true
+        notice = "Now select the text that should look the same"
+    }
+    func insertTable(rows: Int, cols: Int) {
+        select(.type)
+        host?.insertTable(rows: rows, cols: cols)
+        tableMade += 1
+    }
+    /// Insert › Equation, Alt+=: a new formula, or the one at the cursor
+    func openEquation() { select(.type); equation = host?.formulaAtCursor() ?? EquationEdit() }
+    func putEquation(_ e: EquationEdit) { host?.putEquation(e) }
+    /// Ctrl+Shift on a keyboard: the lines you are in, or the next text box
+    func setDirection(rtl: Bool) { host?.setDirection(rtl ? "rtl" : "ltr") }
     func insertTextBox() { select(.type); host?.insertTextBox(html: nil) }
     /// today's date and time, in the box you are typing in or in a new one
     func insertDate() {

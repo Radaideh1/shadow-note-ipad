@@ -157,6 +157,7 @@ final class PaperView: UIView {
             let s = Self.textScale(zoomScale, size: l.bounds.size)
             if l.contentScaleFactor != s { l.contentScaleFactor = s; l.setNeedsDisplay() }
         }
+        sharpenText(near: near)
         for case let v as TemplateView in imageLayer.subviews where near.map({ v.frame.intersects($0) }) ?? true {
             v.render(zoom: zoomScale)
         }
@@ -272,8 +273,9 @@ final class PaperView: UIView {
     private(set) var textParts: [Templates.TextPart] = []
     /// Where each text box is (page units), top one last; for tapping a box to edit it.
     private(set) var blockFrames: [(id: String, frame: CGRect)] = []
-    private var blockLabels: [String: UILabel] = [:]
-    private var textLabels: [UILabel] = []
+    private var blockViews: [String: BoxContentView] = [:]
+    private var textViews: [BoxContentView] = []
+    private var blockHTML: [String: String] = [:]
     /// the box being edited is drawn by the editor, not here
     private var hiddenBlock: String?
     /// links to pages, drawn as small pins
@@ -282,8 +284,9 @@ final class PaperView: UIView {
     private func addText(_ doc: Doc) {
         textParts.removeAll()
         blockFrames.removeAll()
-        blockLabels.removeAll()
-        textLabels.removeAll()
+        blockViews.removeAll()
+        blockHTML.removeAll()
+        textViews.removeAll()
         pinViews.values.forEach { $0.removeFromSuperview() }
         pinViews.removeAll()
         for b in doc.blocks {
@@ -297,38 +300,43 @@ final class PaperView: UIView {
                 blockFrames.append((id, pin.frame))
                 continue
             }
-            let l = UILabel()
-            l.numberOfLines = 0
-            var text = RichText.attributed(html, lightPage: lightPage)
-            if printStyle?.white == true { text = Self.forWhitePaper(text) }
-            l.attributedText = text
-            let size = l.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
-            l.frame = CGRect(x: x, y: y, width: w, height: max(28, ceil(size.height)))
-            addSubview(l)
-            textParts.append(Templates.TextPart(x: x, y: y, w: w, h: Double(l.frame.height), lines: Templates.lines(html: html)))
-            labels.append(l)
-            textLabels.append(l)
+            let v = BoxContentView()
+            let l = BoxLayout(HTML.parts(html), width: w, look: BoxLook(light: lightPage, white: printStyle?.white == true))
+            v.show(l)
+            v.frame.origin = CGPoint(x: x, y: y)
+            addSubview(v)
+            textParts.append(Templates.TextPart(x: x, y: y, w: w, h: Double(l.height), lines: Templates.lines(html: html)))
+            textViews.append(v)
             if let id = b["id"]?.string {
-                blockFrames.append((id, l.frame))
-                blockLabels[id] = l
-                l.isHidden = id == hiddenBlock
+                blockFrames.append((id, v.frame))
+                blockViews[id] = v
+                blockHTML[id] = html
+                v.isHidden = id == hiddenBlock
             }
         }
     }
 
     /// Draw the text boxes again (after one was edited), without building the rest of the page.
     func rebuildText(_ doc: Doc) {
-        for l in textLabels { l.removeFromSuperview() }
+        for v in textViews { v.removeFromSuperview() }
         pinViews.values.forEach { $0.removeFromSuperview() }
-        labels.removeAll { l in textLabels.contains(l) }
         addText(doc)
-        for l in textLabels { l.contentScaleFactor = Self.textScale(zoomScale, size: l.bounds.size) }
+        sharpenText(near: nearText)
     }
 
     /// Hide the text box being edited (nil shows them all).
     func hideBlock(_ id: String?) {
         hiddenBlock = id
-        for (bid, l) in blockLabels { l.isHidden = bid == id }
+        for (bid, v) in blockViews { v.isHidden = bid == id }
+    }
+
+    private var nearText: CGRect?
+
+    private func sharpenText(near: CGRect?) {
+        nearText = near
+        for v in textViews where near.map({ v.frame.intersects($0) }) ?? true {
+            v.sharpen(zoom: zoomScale, near: near.map { $0.offsetBy(dx: -v.frame.minX, dy: -v.frame.minY) })
+        }
     }
 
     /// The text box on top at this page point.
@@ -352,10 +360,10 @@ final class PaperView: UIView {
             pin.frame.origin = f.origin
             return pin.frame
         }
-        guard let l = blockLabels[id] else { return f }
-        let size = l.sizeThatFits(CGSize(width: f.width, height: .greatestFiniteMagnitude))
-        l.frame = CGRect(x: f.minX, y: f.minY, width: f.width, height: max(28, ceil(size.height)))
-        return l.frame
+        guard let v = blockViews[id], let html = blockHTML[id] else { return f }
+        if v.bounds.width != f.width { v.show(BoxLayout(HTML.parts(html), width: f.width, look: BoxLook(light: lightPage))) }
+        v.frame.origin = f.origin
+        return v.frame
     }
 
 }

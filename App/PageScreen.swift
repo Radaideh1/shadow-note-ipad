@@ -98,6 +98,7 @@ private struct TitleBox: View {
             .background(edit.paper)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.accent).frame(height: 2).offset(y: 4) }
             .offset(x: edit.frame.minX, y: edit.frame.minY)
+            .environment(\.layoutDirection, state.titleRTL == true ? .rightToLeft : .leftToRight)
             .focused($focused)
             .onSubmit(done)
             .onAppear {

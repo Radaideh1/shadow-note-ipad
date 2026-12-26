@@ -17,6 +17,8 @@ struct MainView: View {
     @AppStorage("ui.side") private var sidePageId = ""
     /// how much of the width the right page takes
     @AppStorage("ui.splitFraction") private var splitFraction = 0.46
+    /// the tab to go back to when the cursor leaves the table
+    @State private var tabBefore = "home"
     @State private var pickingSide = false
     @State private var newTitle = ""
     @State private var pickingPDF = false
@@ -56,7 +58,15 @@ struct MainView: View {
                 return title.isEmpty ? "Untitled page" : title
             }
             editor.openLink = { page, _ in goToPage(page) }
+            if tab == "table" { tab = "home" }
+            DirectionKeys.shared.turn = { [editor] rtl in editor.setDirection(rtl: rtl) }
+            DirectionKeys.shared.start()
         }
+        // the Table tab is there while the cursor is in a table
+        .onChange(of: tab) { old, new in if new == "table", old != "table" { tabBefore = old } }
+        .onChange(of: editor.text.table == nil) { _, out in if out, tab == "table" { withAnimation(.snappy(duration: 0.2)) { tab = tabBefore } } }
+        .onChange(of: editor.tableMade) { _, _ in if editor.text.table != nil { withAnimation(.snappy(duration: 0.2)) { tab = "table" } } }
+        .sheet(item: $editor.equation) { e in EquationSheet(edit: e) { editor.putEquation($0) } }
         .onChange(of: bookId) { _, id in if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) } }
         .onChange(of: model.revision) { _, _ in if model.item(bookId) == nil || model.item(bookId)?.deleted == true { chooseStart() } }
         .onChange(of: phase) { _, p in
@@ -394,7 +404,7 @@ private struct TopBar: View {
 
     private var tabs: some View {
         HStack(spacing: 2) {
-            ForEach(["home", "insert", "draw", "view"], id: \.self) { t in
+            ForEach(["home", "insert", "draw", "view"] + (editor.text.table == nil ? [] : ["table"]), id: \.self) { t in
                 Button { withAnimation(.snappy(duration: 0.2)) { tab = t } } label: {
                     Text(t.capitalized)
                         .font(.system(size: 15, weight: tab == t ? .semibold : .regular))

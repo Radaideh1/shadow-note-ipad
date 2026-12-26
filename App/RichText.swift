@@ -1,4 +1,5 @@
 import UIKit
+import ShadowCore
 
 /// What a piece of text *is* (bold, a heading, in a list…), kept on the text itself so a text box can be edited
 /// and written back as the same HTML the web app uses. How it *looks* (font, colour) is worked out from these.
@@ -30,6 +31,14 @@ extension NSAttributedString.Key {
     static let snDir = NSAttributedString.Key("snDir")
     /// the paragraph's `data-id` (paragraph links point to it)
     static let snPid = NSAttributedString.Key("snPid")
+    /// `left center right`, when one was chosen for the line
+    static let snAlign = NSAttributedString.Key("snAlign")
+    /// a formula: its LaTeX (on one U+FFFC), and whether it has a line of its own (`\\[ … \\]`)
+    static let snMath = NSAttributedString.Key("snMath")
+    static let snMathDisplay = NSAttributedString.Key("snMathDisplay")
+    /// in a header cell (bold, in the look's colour; never saved), and in a table that runs from the right
+    static let snHead = NSAttributedString.Key("snHead")
+    static let snCellRight = NSAttributedString.Key("snCellRight")
 }
 
 /// Turns the HTML of a text box (the small set of tags Shadow Note uses) into styled text, and back.
@@ -60,17 +69,41 @@ enum RichText {
 
     private static var cache: [String: NSAttributedString] = [:]
 
-    static func attributed(_ html: String, lightPage: Bool = false) -> NSAttributedString {
-        let key = (lightPage ? "L" : "D") + html
+    /// Where the text stands: in a header cell, in a table that runs from the right.
+    struct Place: Equatable {
+        var head = false, right = false
+        var attributes: [NSAttributedString.Key: Any] {
+            var a: [NSAttributedString.Key: Any] = [:]
+            if head { a[.snHead] = true }
+            if right { a[.snCellRight] = true }
+            return a
+        }
+    }
+
+    static func attributed(_ html: String, lightPage: Bool = false, place: Place = Place()) -> NSAttributedString {
+        let key = (lightPage ? "L" : "D") + (place.head ? "h" + ThemeStore.shared.accentHex : "") + (place.right ? "r" : "") + "|" + html
         if let c = cache[key] { return c }
-        let out = convert(html, light: lightPage)
-        if cache.count > 400 { cache.removeAll() }
+        let out = convert(html, light: lightPage, place: place)
+        if cache.count > 600 { cache.removeAll() }
         cache[key] = out
         return out
     }
 
-    /// Text boxes the iPad can't edit yet without losing something (tables).
-    static func canEdit(_ html: String) -> Bool { !html.lowercased().contains("<table") }
+    /// How a line looks that has no letters yet (an empty cell can have a direction and an alignment).
+    static func emptyLook(_ html: String, place: Place = Place()) -> [NSAttributedString.Key: Any] {
+        var a = place.attributes
+        a[.snPara] = "div"
+        a[.snDir] = "auto"
+        if let n = HTML.parse(html).kids.last(where: { !$0.tag.isEmpty }) {
+            if ["h1", "h2", "h3", "pre", "blockquote"].contains(n.tag) { a[.snPara] = n.tag }
+            if let d = n.attrs["dir"], ["rtl", "ltr"].contains(d) { a[.snDir] = d }
+            if let t = n.css["text-align"], ["left", "center", "right"].contains(t) { a[.snAlign] = t }
+        }
+        return a
+    }
+
+    /// Boxes the iPad can't edit without losing something (a table inside a table).
+    static func canEdit(_ html: String) -> Bool { !HTML.hasNestedTables(html) }
 
     // MARK: - looks
 
@@ -89,7 +122,8 @@ enum RichText {
         for (k, v) in a where k.rawValue.hasPrefix("sn") { out[k] = v }
         let para = a[.snPara] as? String ?? "div"
         let level = a[.snLevel] as? Int ?? 0
-        let bold = a[.snB] != nil, italic = a[.snI] != nil
+        let head = a[.snHead] != nil
+        let bold = a[.snB] != nil || head, italic = a[.snI] != nil
         let code = a[.snCode] != nil || para == "pre"
         let small = a[.snSub] != nil || a[.snSup] != nil
         let heading = para == "h1" ? 1 : para == "h2" ? 2 : para == "h3" ? 3 : 0
@@ -101,7 +135,7 @@ enum RichText {
         let ink = light ? inkOnLight : Self.ink
         let quoteC = light ? quoteOnLight : Self.quote
         let linkC = light ? linkOnLight : Self.link
-        out[.foregroundColor] = (a[.snColor] as? String).flatMap(color(hex:)) ?? (isLink ? linkC : para == "blockquote" ? quoteC : ink)
+        out[.foregroundColor] = (a[.snColor] as? String).flatMap(color(hex:)) ?? (isLink ? linkC : head ? (color(hex: ThemeStore.shared.accentHex) ?? ink) : para == "blockquote" ? quoteC : ink)
         if a[.snU] != nil || isLink { out[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         if a[.snS] != nil { out[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let bg = a[.snBg] as? String {
@@ -118,7 +152,16 @@ enum RichText {
         switch a[.snDir] as? String {
         case "rtl": p.baseWritingDirection = .rightToLeft; p.alignment = .right
         case "ltr": p.baseWritingDirection = .leftToRight; p.alignment = .left
-        default: p.baseWritingDirection = .natural
+        default:
+            p.baseWritingDirection = .natural
+            // in a table that runs from the right, numbers and Latin words stand at the right too
+            if a[.snCellRight] != nil { p.alignment = .right }
+        }
+        switch a[.snAlign] as? String {
+        case "left": p.alignment = .left
+        case "center": p.alignment = .center
+        case "right": p.alignment = .right
+        default: break
         }
         if para == "ul" || para == "ol" {
             p.firstLineHeadIndent = 4 + CGFloat(max(0, level - 1)) * 26
@@ -128,7 +171,35 @@ enum RichText {
             p.headIndent = 14
         }
         out[.paragraphStyle] = p
+        if let tex = a[.snMath] as? String {
+            out[.attachment] = MathAttachment(tex: tex, display: a[.snMathDisplay] != nil, size: size * 1.12)
+            out.removeValue(forKey: .underlineStyle)
+        }
         return out
+    }
+
+    /// Lines with formulas grow as tall as they need, and a formula alone on its line stands in the middle.
+    static func fitFormulas(_ s: NSMutableAttributedString, light: Bool) {
+        let ns = s.string as NSString
+        var loc = 0
+        while loc < ns.length {
+            let line = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+            loc = line.location + max(1, line.length)
+            guard let style = s.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle else { continue }
+            let words = ns.substring(with: line)
+            guard words.contains("\u{fffc}") else {
+                if style.maximumLineHeight == 0 { restyle(s, range: line, light: light) }
+                continue
+            }
+            let alone = words.trimmingCharacters(in: .whitespacesAndNewlines) == "\u{fffc}"
+                && s.attribute(.snMathDisplay, at: ns.range(of: "\u{fffc}", options: [], range: line).location, effectiveRange: nil) != nil
+            let look = styled(s.attributes(at: line.location, effectiveRange: nil), light: light)[.paragraphStyle] as? NSParagraphStyle
+            guard let want = look?.mutableCopy() as? NSMutableParagraphStyle else { continue }
+            want.maximumLineHeight = 0
+            want.paragraphSpacing = 2
+            if alone, s.attribute(.snAlign, at: line.location, effectiveRange: nil) == nil { want.alignment = .center }
+            if want != style { s.addAttribute(.paragraphStyle, value: want, range: line) }
+        }
     }
 
     static func font(family: String?, size: CGFloat, bold: Bool, italic: Bool, mono: Bool, semibold: Bool = false) -> UIFont {
@@ -150,8 +221,14 @@ enum RichText {
         return f
     }
 
+    /// `#rrggbb`, `rgb(…)` or `rgba(…)`
     static func color(hex: String) -> UIColor? {
         let v = hex.trimmingCharacters(in: .whitespaces)
+        if v.hasPrefix("rgb") {
+            let n = v.components(separatedBy: CharacterSet(charactersIn: "0123456789.").inverted).compactMap(Double.init)
+            guard n.count >= 3 else { return nil }
+            return UIColor(red: n[0] / 255, green: n[1] / 255, blue: n[2] / 255, alpha: n.count > 3 ? n[3] : 1)
+        }
         guard v.hasPrefix("#"), v.count == 7, let n = UInt32(v.dropFirst(), radix: 16) else { return nil }
         return UIColor(red: CGFloat(n >> 16 & 0xff) / 255, green: CGFloat(n >> 8 & 0xff) / 255, blue: CGFloat(n & 0xff) / 255, alpha: 1)
     }
@@ -169,9 +246,14 @@ enum RichText {
         var level = 0
         var dir = "auto"
         var pid: String?
+        var align: String?
+        var place = Place()
 
         func attributes() -> [NSAttributedString.Key: Any] {
-            var a: [NSAttributedString.Key: Any] = [.snPara: para, .snDir: dir]
+            var a = place.attributes
+            a[.snPara] = para
+            a[.snDir] = dir
+            if let align { a[.snAlign] = align }
             if level > 0 { a[.snLevel] = level }
             if let pid { a[.snPid] = pid }
             if b { a[.snB] = true }
@@ -192,27 +274,68 @@ enum RichText {
 
     private static let tagPattern = try! NSRegularExpression(pattern: "<(/?)([a-zA-Z0-9]+)([^>]*)>", options: [])
 
-    private static func convert(_ html: String, light: Bool) -> NSAttributedString {
+    private static func convert(_ html: String, light: Bool, place: Place) -> NSAttributedString {
         let out = NSMutableAttributedString()
         var stack: [(tag: String, style: Style)] = []
         var style = Style()
+        style.place = place
         var lists: [(ordered: Bool, n: Int)] = []
         var atLineStart = true
+        // a <br> that something follows is a line break inside the line; at the end of a line it only holds it open
+        var pendingBreak = false
 
-        func append(_ text: String, marker: String? = nil) {
+        func put(_ text: String, _ a: [NSAttributedString.Key: Any]) {
             guard !text.isEmpty else { return }
-            var a = style.attributes()
-            if let marker { a[.snMarker] = marker; a.removeValue(forKey: .snLink) }
             out.append(NSAttributedString(string: text, attributes: styled(a, light: light)))
             atLineStart = text.hasSuffix("\n")
         }
-        func newLine() { if out.length > 0 && !atLineStart { append("\n") } }
+        func flush() { if pendingBreak { pendingBreak = false; put("\u{2028}", style.attributes()) } }
+        func marker(_ text: String, _ kind: String) {
+            flush()
+            var a = style.attributes()
+            a[.snMarker] = kind
+            a.removeValue(forKey: .snLink)
+            put(text, a)
+        }
+        /// Text between two tags, as it stands in the HTML.
+        func words(_ raw: String) {
+            var text = raw
+            if style.para == "pre" {
+                text = HTML.decode(raw.replacingOccurrences(of: "\r", with: "")).replacingOccurrences(of: "\n", with: "\u{2028}")
+            } else {
+                text = raw.replacingOccurrences(of: "[ \\t\\r\\n]+", with: " ", options: .regularExpression)
+                if (atLineStart || pendingBreak || out.length == 0), text.hasPrefix(" ") { text.removeFirst() }
+                text = HTML.decode(text)
+            }
+            guard !text.isEmpty else { return }
+            flush()
+            let a = style.attributes()
+            guard style.para != "pre", !style.code, text.contains("\\") else { put(text, a); return }
+            let ns = text as NSString
+            var last = 0
+            for f in PasteHTML.formulas(in: text) {
+                put(ns.substring(with: NSRange(location: last, length: f.range.location - last)), a)
+                var m = a
+                m[.snMath] = f.tex
+                if f.display { m[.snMathDisplay] = true }
+                put("\u{fffc}", m)
+                last = f.range.location + f.range.length
+            }
+            put(ns.substring(from: last), a)
+        }
+        /// The line ends here, if there is one.
+        func newLine() {
+            if pendingBreak {
+                pendingBreak = false
+                put("\n", style.attributes())
+            } else if out.length > 0 && !atLineStart { put("\n", style.attributes()) }
+        }
 
         let ns = html as NSString
         var pos = 0
         for m in tagPattern.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             if m.range.location > pos {
-                append(decode(ns.substring(with: NSRange(location: pos, length: m.range.location - pos))))
+                words(ns.substring(with: NSRange(location: pos, length: m.range.location - pos)))
             }
             pos = m.range.location + m.range.length
             let closing = ns.substring(with: m.range(at: 1)) == "/"
@@ -236,20 +359,22 @@ enum RichText {
             }
 
             switch tag {
-            case "br": append("\n"); continue
+            case "br":
+                if stack.isEmpty { pendingBreak = false; put("\n", style.attributes()) } else { flush(); pendingBreak = true }
+                continue
             case "hr":
                 newLine()
                 let keep = style
                 style.para = "hr"; style.level = 0
-                append("――――――――", marker: nil)
-                append("\n")
+                put("――――――――", style.attributes())
+                put("\n", style.attributes())
                 style = keep
                 continue
             default: break
             }
             let selfClosing = attrs.hasSuffix("/")
             if tag == "span", attrs.contains("todo") {
-                append(attrs.contains("data-on=\"1\"") ? todoOn : todoOff, marker: attrs.contains("data-on=\"1\"") ? "todo1" : "todo0")
+                marker(attrs.contains("data-on=\"1\"") ? todoOn : todoOff, attrs.contains("data-on=\"1\"") ? "todo1" : "todo0")
                 if !selfClosing { stack.append((tag, style)) }
                 continue
             }
@@ -257,11 +382,13 @@ enum RichText {
             stack.append((tag, style))
             let dir = attribute(attrs, "dir").flatMap { ["auto", "rtl", "ltr"].contains($0) ? $0 : nil }
             let pid = attribute(attrs, "data-id")
+            let align = cssValue(attrs, "text-align").flatMap { ["left", "center", "right"].contains($0) ? $0 : nil }
             func block(_ kind: String) {
                 newLine()
                 if !((kind == "div") && (style.para == "blockquote" || style.para == "pre")) { style.para = kind }
                 if kind != "ul" && kind != "ol" { style.level = 0 }
                 if let dir { style.dir = dir }
+                if let align { style.align = align }
                 style.pid = pid
             }
             switch tag {
@@ -289,13 +416,14 @@ enum RichText {
                     style.para = l.ordered ? "ol" : "ul"
                     style.level = lists.count
                     if let dir { style.dir = dir }
+                    if let align { style.align = align }
                     style.pid = pid
-                    append(l.ordered ? "\(l.n).\u{00a0}" : bullet, marker: "list")
+                    marker(l.ordered ? "\(l.n).\u{00a0}" : bullet, "list")
                 }
             default: break
             }
-            if let c = cssValue(attrs, "color").flatMap(hexColor) { style.color = c }
-            if let c = (cssValue(attrs, "background-color") ?? cssValue(attrs, "background")).flatMap(hexColor) { style.bg = c }
+            if let c = cssValue(attrs, "color").flatMap(cssColor) { style.color = c }
+            if let c = (cssValue(attrs, "background-color") ?? cssValue(attrs, "background")).flatMap(cssColor) { style.bg = c }
             if let v = cssValue(attrs, "font-size"), let px = Double(v.replacingOccurrences(of: "px", with: "").trimmingCharacters(in: .whitespaces)) {
                 style.size = px
             }
@@ -310,34 +438,28 @@ enum RichText {
                 if d.contains("line-through") { style.s = true }
             }
         }
-        if pos < ns.length { append(decode(ns.substring(from: pos))) }
-        // no empty line at the end
-        while out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        if pos < ns.length { words(ns.substring(from: pos)) }
+        newLine()
+        // the last line's break is not a line of its own
+        if out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        freeSpaces(out)
+        fitFormulas(out, light: light)
         return out
     }
 
-    private static func decode(_ s: String) -> String {
-        guard s.contains("&") else { return s.replacingOccurrences(of: "\n", with: " ") }
-        var r = s.replacingOccurrences(of: "\n", with: " ")
-        for (k, v) in [("&nbsp;", "\u{00a0}"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'")] {
-            r = r.replacingOccurrences(of: k, with: v)
+    private static func endsWords(_ ns: NSString, _ s: NSAttributedString, _ i: Int) -> Bool {
+        guard i >= 0, i < ns.length else { return true }
+        let c = ns.character(at: i)
+        return c == 0x20 || c == 0xa0 || c == 0x2028 || c == 0x0a || s.attribute(.snMarker, at: i, effectiveRange: nil) != nil
+    }
+
+    /// Fixed spaces that stand for several in a row, or for one at the end of a line, are ordinary again.
+    private static func freeSpaces(_ s: NSMutableAttributedString) {
+        let ns = NSString(string: s.string)
+        guard s.string.contains("\u{00a0}") else { return }
+        for i in 0..<ns.length where ns.character(at: i) == 0xa0 && s.attribute(.snMarker, at: i, effectiveRange: nil) == nil {
+            if endsWords(ns, s, i - 1) || endsWords(ns, s, i + 1) { s.replaceCharacters(in: NSRange(location: i, length: 1), with: " ") }
         }
-        // numeric ones: &#1234; and &#x4d2;
-        if r.contains("&#") {
-            let re = try! NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);")
-            let ns = r as NSString
-            var out = ""
-            var last = 0
-            for m in re.matches(in: r, range: NSRange(location: 0, length: ns.length)) {
-                out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
-                let hex = ns.substring(with: m.range(at: 1)) == "x"
-                if let v = UInt32(ns.substring(with: m.range(at: 2)), radix: hex ? 16 : 10), let u = Unicode.Scalar(v) { out.unicodeScalars.append(u) }
-                last = m.range.location + m.range.length
-            }
-            out += ns.substring(from: last)
-            r = out
-        }
-        return r.replacingOccurrences(of: "&amp;", with: "&")
     }
 
     /// `dir="rtl"` → `rtl`
@@ -356,8 +478,8 @@ enum RichText {
         return decl[decl.index(after: colon)...].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "&quot;", with: "")
     }
 
-    /// `#abc`, `#aabbcc` or `rgb(…)` → `#aabbcc` (transparent ones are dropped)
-    private static func hexColor(_ v: String) -> String? {
+    /// `#abc` → `#aabbcc`; `rgb(…)` → `#aabbcc`; see-through colours stay as they are, invisible ones are dropped
+    private static func cssColor(_ v: String) -> String? {
         let v = v.trimmingCharacters(in: .whitespaces).lowercased()
         if v.hasPrefix("#") {
             if v.count == 7, UInt32(v.dropFirst(), radix: 16) != nil { return v }
@@ -368,6 +490,7 @@ enum RichText {
             let nums = v.components(separatedBy: CharacterSet(charactersIn: "0123456789.").inverted).compactMap(Double.init)
             guard nums.count >= 3 else { return nil }
             if nums.count > 3 && nums[3] == 0 { return nil }
+            if nums.count > 3 && nums[3] < 1 { return v }
             return String(format: "#%02x%02x%02x", Int(nums[0]) & 0xff, Int(nums[1]) & 0xff, Int(nums[2]) & 0xff)
         }
         return nil
@@ -375,20 +498,41 @@ enum RichText {
 
     // MARK: - text → HTML
 
-    /// The text box as HTML for the page file (what the web app reads and writes). Empty text gives "".
-    static func html(from s: NSAttributedString) -> String {
+    /// Nothing but spaces and empty lines.
+    static func isBlank(_ s: NSAttributedString) -> Bool {
+        !s.string.contains { !$0.isWhitespace } && !s.string.contains("\u{00a0}")
+    }
+
+    /// Every line gets an id of its own (links point to them); of two with the same one, the first keeps it.
+    static func stamp(_ s: NSMutableAttributedString) {
+        let ns = NSString(string: s.string)
+        var used = Set<String>()
+        for line in lines(ns) where line.length > 0 {
+            var pid: String?
+            s.enumerateAttribute(.snPid, in: line, options: []) { v, _, stop in if let v = v as? String { pid = v; stop.pointee = true } }
+            let own = pid.map { !used.contains($0) } ?? false
+            let id = own ? pid! : newId()
+            used.insert(id)
+            if !own { s.addAttribute(.snPid, value: id, range: line) }
+        }
+    }
+
+    /// The text as HTML for the page file (what every version reads and writes). Empty text gives "", unless
+    /// `keepEmpty`. `typing`: the look of an empty last line. `cell`: one simple line in a table needs no id.
+    static func html(from s: NSAttributedString, typing: [NSAttributedString.Key: Any] = [:], keepEmpty: Bool = false, cell: Bool = false) -> String {
         let ns = s.string as NSString
-        guard ns.length > 0, s.string.contains(where: { !$0.isWhitespace || $0 == "\u{00a0}" }) || s.string.contains("☐") || s.string.contains("☑") else { return "" }
+        if !keepEmpty, ns.length == 0 || isBlank(s) { return "" }
         var out = ""
         var open: [String] = [] // the lists that are open, outermost first
         func closeLists(to depth: Int) {
             while open.count > depth { out += "</li></\(open.removeLast())>" }
         }
-        var lastAttrs: [NSAttributedString.Key: Any] = [:]
+        var lastAttrs = typing
         var usedIds = Set<String>()
-        for content in lines(ns) {
+        let all = lines(ns)
+        for content in all {
             // an empty line takes its look from its line break (or the line before it)
-            let a: [NSAttributedString.Key: Any] = content.location < ns.length ? s.attributes(at: content.location, effectiveRange: nil) : lastAttrs
+            let a: [NSAttributedString.Key: Any] = content.location < ns.length ? s.attributes(at: content.location, effectiveRange: nil) : typing.isEmpty ? lastAttrs : typing
             lastAttrs = a
             let para = a[.snPara] as? String ?? "div"
             let dir = a[.snDir] as? String ?? "auto"
@@ -402,8 +546,9 @@ enum RichText {
             }
             if let p = pid, usedIds.contains(p) { pid = nil }
             if let p = pid { usedIds.insert(p) }
-            let pidAttr = pid.map { " data-id=\"\(escape($0))\"" } ?? ""
-            let inner = inline(s, content)
+            if cell, all.count == 1, para == "div" { pid = nil } else if pid == nil, !cell { pid = newId() }
+            let pidAttr = (pid.map { " data-id=\"\(escape($0))\"" } ?? "") + ((a[.snAlign] as? String).map { " style=\"text-align:\($0)\"" } ?? "")
+            let inner = inline(s, content, pre: para == "pre")
             if para == "ul" || para == "ol" {
                 let level = max(1, a[.snLevel] as? Int ?? 1)
                 closeLists(to: level)
@@ -438,12 +583,24 @@ enum RichText {
     }
 
     /// One line's words with their bold, colour, links… (bullets and numbers are left out; to-do boxes are kept).
-    private static func inline(_ s: NSAttributedString, _ range: NSRange) -> String {
+    private static func inline(_ s: NSAttributedString, _ range: NSRange, pre: Bool) -> String {
         guard range.length > 0 else { return "" }
+        let ns = s.string as NSString
+        let end = range.location + range.length
+        /// HTML joins spaces into one and drops those at the ends: the ones that count are written as fixed.
+        func spaced(_ r: NSRange) -> String {
+            let t = ns.substring(with: r)
+            guard !pre, t.contains(" ") else { return t }
+            var u = Array(t.utf16)
+            for k in u.indices where u[k] == 0x20 {
+                let at = r.location + k
+                if at == range.location || endsWords(ns, s, at - 1) || at + 1 >= end || ns.character(at: at + 1) == 0x2028 { u[k] = 0xa0 }
+            }
+            return String(decoding: u, as: UTF16.self)
+        }
         var out = ""
         var linkOpen: String?
         s.enumerateAttributes(in: range, options: []) { a, r, _ in
-            let text = (s.string as NSString).substring(with: r)
             if let m = a[.snMarker] as? String {
                 if m == "todo0" || m == "todo1" {
                     if linkOpen != nil { out += "</a>"; linkOpen = nil }
@@ -473,9 +630,17 @@ enum RichText {
             if a[.snCode] != nil { wrap("code") }
             if a[.snSub] != nil { wrap("sub") }
             if a[.snSup] != nil { wrap("sup") }
-            out += opens + escape(text).replacingOccurrences(of: "\n", with: "<br>") + closes
+            var words: String
+            if let tex = a[.snMath] as? String {
+                words = String(repeating: escape(a[.snMathDisplay] != nil ? "\\[" + tex + "\\]" : "\\(" + tex + "\\)"), count: r.length)
+            } else {
+                words = escape(spaced(r)).replacingOccurrences(of: "\u{fffc}", with: "").replacingOccurrences(of: "\u{2028}", with: pre ? "\n" : "<br>")
+            }
+            out += opens + words + closes
         }
         if linkOpen != nil { out += "</a>" }
+        // a break at the very end is only seen with another one after it
+        if !pre, ns.character(at: end - 1) == 0x2028 { out += "<br>" }
         return out
     }
 
@@ -504,9 +669,25 @@ enum RichText {
         return t.isEmpty ? "Link" : t
     }
 
-    static func escape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+    static func escape(_ s: String) -> String { HTML.escape(s) }
+
+    /// The words for other apps: formulas as LaTeX, no bullets of ours lost.
+    static func plain(_ s: NSAttributedString) -> String {
+        var out = ""
+        s.enumerateAttributes(in: NSRange(location: 0, length: s.length), options: []) { a, r, _ in
+            if let tex = a[.snMath] as? String { out += "\\(" + tex + "\\)" } else { out += (s.string as NSString).substring(with: r) }
+        }
+        return out.replacingOccurrences(of: "\u{2028}", with: "\n").replacingOccurrences(of: "\u{00a0}", with: " ")
+    }
+
+    /// The same for a whole box; cells of a table are parted by tabs.
+    static func plain(html: String) -> String {
+        HTML.parts(html).map { p -> String in
+            switch p {
+            case .text(let h): return plain(attributed(h))
+            case .table(let t): return t.plainText()
+            }
+        }.joined(separator: "\n")
     }
 
     // MARK: - editing helpers
@@ -518,12 +699,31 @@ enum RichText {
         var loc = min(range.location, ns.length)
         let end = min(range.location + range.length, ns.length)
         repeat {
-            let r = ns.lineRange(for: NSRange(location: loc, length: 0))
+            let r = ns.paragraphRange(for: NSRange(location: loc, length: 0))
             out.append(r)
             if r.length == 0 { break }
             loc = r.location + r.length
         } while loc < end
         return out
+    }
+
+    private static let lineKeys: [NSAttributedString.Key] = [.snPara, .snLevel, .snDir, .snAlign, .snPid]
+
+    /// After pasting, a line can be made of two halves: all of it takes the kind of its first letter.
+    static func evenLines(_ s: NSMutableAttributedString, light: Bool) {
+        let ns = NSString(string: s.string)
+        var loc = 0
+        while loc < ns.length {
+            let line = ns.paragraphRange(for: NSRange(location: loc, length: 0))
+            loc = line.location + max(1, line.length)
+            let first = s.attributes(at: line.location, effectiveRange: nil)
+            s.enumerateAttributes(in: line, options: []) { a, r, _ in
+                guard lineKeys.contains(where: { "\(a[$0] ?? "")" != "\(first[$0] ?? "")" }) else { return }
+                var m = a
+                for k in lineKeys { m[k] = first[k] }
+                s.setAttributes(styled(m, light: light), range: r)
+            }
+        }
     }
 
     /// How many characters at the start of this line are bullets, numbers or to-do boxes.

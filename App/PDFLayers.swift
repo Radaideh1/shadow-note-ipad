@@ -250,6 +250,8 @@ final class PageState {
         var ink: Color
     }
     var titleEdit: TitleEdit?
+    /// Ctrl+Shift while typing the title: how it runs (only shown so, not saved)
+    var titleRTL: Bool?
     /// asks the open title box to close (you started writing on the page)
     var titleDoneRequest = 0
 
