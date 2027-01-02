@@ -1,285 +1,360 @@
 import Foundation
 
-// The records and rules of the Life bag's other books: calendar, habits, goals, journal, weekly review.
-
-/// Dates written "2027-01-02", counted without time zones or clocks.
-public enum LifeDate {
-    /// days since 1 January 1970
-    public static func number(_ key: String) -> Int {
-        let p = key.split(separator: "-").compactMap { Int($0) }
-        guard p.count == 3 else { return 0 }
-        let y = p[1] <= 2 ? p[0] - 1 : p[0]
-        let era = (y >= 0 ? y : y - 399) / 400
-        let yoe = y - era * 400
-        let doy = (153 * (p[1] + (p[1] > 2 ? -3 : 9)) + 2) / 5 + p[2] - 1
-        return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
-    }
-    public static func key(_ number: Int) -> String {
-        let z = number + 719468
-        let era = (z >= 0 ? z : z - 146096) / 146097
-        let doe = z - era * 146097
-        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-        let mp = (5 * doy + 2) / 153
-        let m = mp < 10 ? mp + 3 : mp - 9
-        return key(yoe + era * 400 + (m <= 2 ? 1 : 0), m, doy - (153 * mp + 2) / 5 + 1)
-    }
-    public static func key(_ y: Int, _ m: Int, _ d: Int) -> String {
-        func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
-        return String(repeating: "0", count: max(0, 4 - "\(y)".count)) + "\(y)-" + two(m) + "-" + two(d)
-    }
-    public static func add(_ days: Int, to key: String) -> String { Self.key(number(key) + days) }
-    /// 1 Sunday … 7 Saturday
-    public static func weekday(_ key: String) -> Int { ((number(key) + 4) % 7 + 7) % 7 + 1 }
-    public static func week(of key: String, first: Int) -> [String] {
-        let start = number(key) - (weekday(key) - first + 7) % 7
-        return (0..<7).map { Self.key(start + $0) }
-    }
-    /// "2027-01"
-    public static func month(_ key: String) -> String { String(key.prefix(7)) }
-    public static func days(ofMonth month: String) -> [String] {
-        let first = number(month + "-01"), next = number(addMonths(1, to: month) + "-01")
-        return (first..<next).map { key($0) }
-    }
-    public static func addMonths(_ n: Int, to month: String) -> String {
-        let p = month.split(separator: "-").compactMap { Int($0) }
-        guard p.count >= 2 else { return month }
-        let t = p[0] * 12 + p[1] - 1 + n
-        return String(key(t / 12, t % 12 + 1, 1).prefix(7))
-    }
-}
+// The records and rules of the Life bag's other books: calendar, habits, goals, weekly review.
 
 // MARK: - calendar
 
-public struct LifeEvent: Codable, Equatable, Identifiable, Sendable {
-    public enum Status: String, Codable, CaseIterable, Sendable { case planned, done, cancelled }
-    public var id: String
-    public var title: String
-    public var notes: String
-    /// when it takes place
-    public var date: String
-    /// minutes after midnight; nil = all day
-    public var start: Int?
-    public var end: Int?
-    public var category: String?
-    public var location: String
-    public var status: Status
-    /// remind this many days before; nil = no reminder
-    public var remindDays: Int?
-    /// a reminder date of its own (put off in the planner, or chosen)
-    public var remindOn: String?
-    public var goal: String?
-    public init(id: String = newId(), title: String, notes: String = "", date: String, start: Int? = nil, end: Int? = nil,
-                category: String? = nil, location: String = "", status: Status = .planned,
-                remindDays: Int? = nil, remindOn: String? = nil, goal: String? = nil) {
-        self.id = id; self.title = title; self.notes = notes; self.date = date; self.start = start; self.end = end
-        self.category = category; self.location = location; self.status = status
-        self.remindDays = remindDays; self.remindOn = remindOn; self.goal = goal
+/// One event: `life-e-ID`.
+public struct LifeEvent: LifeRecord, Identifiable {
+    public static let prefix = "life-e-"
+    public enum Status: String, CaseIterable, Sendable {
+        case open, done, cancelled
+        public var title: String { self == .open ? "Planned" : rawValue.capitalized }
     }
-    public var source: String { "event:" + id }
-    public var reminder: String? { remindOn ?? remindDays.map { LifeDate.add(-$0, to: date) } }
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(id: String = LifeEvent.prefix + newId(), title: String, date: String, start: Int? = nil, end: Int? = nil,
+                category: String? = "events", remind: String? = nil, goal: String? = nil) {
+        raw = ["id": .string(id), "life": "event", "createdAt": .number(nowMillis()), "title": .string(title), "date": .string(date),
+               "cat": .string(category ?? ""), "status": "open"]
+        self.start = start; self.end = end; self.remind = remind; self.goal = goal
+    }
+
+    public var title: String { get { text("title") } set { put(newValue, "title") } }
+    public var notes: String { get { text("note") } set { put(newValue, "note") } }
+    /// When it takes place. The reminder keeps its distance.
+    public var date: String {
+        get { text("date") }
+        set {
+            guard newValue != date else { return }
+            let lead = remindDays
+            raw["date"] = .string(newValue)
+            if let lead { remind = LifeDate.add(-lead, to: newValue) }
+        }
+    }
+    /// minutes after midnight; nil = all day
+    public var start: Int? { get { LifeDate.minutes(some("from")) } set { if newValue != start { raw["from"] = newValue.map { .string(LifeDate.clock($0)) } } } }
+    public var end: Int? { get { LifeDate.minutes(some("to")) } set { if newValue != end { raw["to"] = newValue.map { .string(LifeDate.clock($0)) } } } }
+    public var category: String? {
+        get { raw["cat"]?.string == nil ? "events" : some("cat") }
+        set { if newValue != category { raw["cat"] = .string(newValue ?? "") } }
+    }
+    public var location: String { get { text("place") } set { put(newValue, "place") } }
+    public var status: Status {
+        get { Status(rawValue: text("status")) ?? .open }
+        set { if newValue != status { raw["status"] = .string(newValue.rawValue) } }
+    }
+    /// The date it reminds from; nil = no reminder. A new one is not dismissed yet.
+    public var remind: String? {
+        get { some("remind") }
+        set { if newValue != remind { put(newValue, "remind"); raw["seen"] = nil } }
+    }
+    /// How many days before the event that is.
+    public var remindDays: Int? { remind.map { LifeDate.number(date) - LifeDate.number($0) } }
+    /// its reminder was dismissed
+    public var seen: Bool { get { flag("seen") } set { if newValue != seen { raw["seen"] = JSON.bool(true).only(newValue) } } }
+    public var goal: String? { get { some("goal") } set { put(newValue, "goal") } }
+
+    /// Among the main tasks of this day: on its own day, and from the reminder's date on until dismissed.
+    public func shows(on day: String) -> Bool {
+        if deleted || status == .cancelled { return false }
+        if date == day { return true }
+        guard let r = remind else { return false }
+        return r <= day && day < date && status != .done && !seen
+    }
+    /// All-day ones first, then by time.
+    public static func sorted(_ e: [LifeEvent]) -> [LifeEvent] {
+        e.sorted { ($0.date, $0.start ?? -1, $0.title, $0.id) < ($1.date, $1.start ?? -1, $1.title, $1.id) }
+    }
 }
 
-public struct LifeCalendar: Codable, Equatable, Sendable {
+public struct LifeCalendar: Equatable, Sendable {
+    /// (the ones that were not deleted)
     public var events: [LifeEvent]
-    public init(events: [LifeEvent] = []) { self.events = events }
+    public init(events: [LifeEvent] = []) { self.events = events.filter { !$0.deleted } }
 
-    /// All-day ones first, then by time.
-    public func on(_ date: String) -> [LifeEvent] { Self.sorted(events.filter { $0.date == date }) }
-    public func from(_ a: String, to b: String) -> [LifeEvent] { Self.sorted(events.filter { $0.date >= a && $0.date <= b }) }
-    static func sorted(_ e: [LifeEvent]) -> [LifeEvent] {
-        e.sorted { ($0.date, $0.start ?? -1, $0.title) < ($1.date, $1.start ?? -1, $1.title) }
-    }
-    /// Shown in the planner's main tasks: on the reminder date.
-    public func reminders(on date: String) -> [LifeEvent] { Self.sorted(events.filter { $0.status == .planned && $0.reminder == date }) }
+    public func on(_ date: String) -> [LifeEvent] { LifeEvent.sorted(events.filter { $0.date == date }) }
+    public func from(_ a: String, to b: String) -> [LifeEvent] { LifeEvent.sorted(events.filter { $0.date >= a && $0.date <= b }) }
+    /// Reminders of later events that show on this day.
+    public func reminders(on date: String) -> [LifeEvent] { LifeEvent.sorted(events.filter { $0.date != date && $0.shows(on: date) }) }
 }
 
 // MARK: - habits
 
-public struct LifeHabit: Codable, Equatable, Identifiable, Sendable {
-    public enum Repeat: String, Codable, CaseIterable, Sendable { case daily, weekdays, perWeek, everyDays }
-    public enum Unit: String, Codable, CaseIterable, Sendable { case times, minutes }
-    public struct Pause: Codable, Equatable, Sendable {
-        public var from: String
-        /// the day it went on again; nil = still paused
-        public var to: String?
-        public init(from: String, to: String? = nil) { self.from = from; self.to = to }
-    }
-    public var id: String
-    public var name: String
-    public var notes: String
-    public var category: String?
-    public var color: String
-    public var repeats: Repeat
-    /// for `weekdays`: 1 Sunday … 7 Saturday
-    public var weekdays: [Int]
-    /// for `perWeek` how many days, for `everyDays` how many days apart
-    public var every: Int
-    /// how much makes a day complete
-    public var target: Int
-    public var unit: Unit
-    public var start: String
-    public var end: String?
-    public var pauses: [Pause]
-    public var goal: String?
-    public init(id: String = newId(), name: String, notes: String = "", category: String? = nil, color: String = "#57ab5a",
-                repeats: Repeat = .daily, weekdays: [Int] = [], every: Int = 3, target: Int = 1, unit: Unit = .times,
-                start: String, end: String? = nil, pauses: [Pause] = [], goal: String? = nil) {
-        self.id = id; self.name = name; self.notes = notes; self.category = category; self.color = color
-        self.repeats = repeats; self.weekdays = weekdays; self.every = every; self.target = target; self.unit = unit
-        self.start = start; self.end = end; self.pauses = pauses; self.goal = goal
-    }
-    public var source: String { "habit:" + id }
-    public var paused: Bool { pauses.last.map { $0.to == nil } ?? false }
+/// When a habit is due: its own fields, or those it had until a day (`past`).
+public protocol LifeSchedule: LifeRecord {}
 
-    public mutating func setPaused(_ on: Bool, today: String) {
-        if on, !paused { pauses.append(Pause(from: today)) }
-        if !on, paused { pauses[pauses.count - 1].to = today }
-    }
+public enum LifeRepeat: String, CaseIterable, Sendable { case daily, weekdays = "days", perWeek = "times", everyDays = "every" }
 
-    public func runs(on date: String) -> Bool {
-        date >= start && (end.map { date <= $0 } ?? true)
-            && !pauses.contains { p in date >= p.from && (p.to.map { date < $0 } ?? true) }
+extension LifeSchedule {
+    public var repeats: LifeRepeat {
+        get { LifeRepeat(rawValue: text("freq")) ?? .daily }
+        set { if newValue != repeats { raw["freq"] = .string(newValue.rawValue) } }
     }
-
-    /// Is it on this day's list by its schedule? (`perWeek`: any day will do.)
-    public func scheduled(on date: String) -> Bool {
-        guard runs(on: date) else { return false }
-        switch repeats {
-        case .daily, .perWeek: return true
-        case .weekdays: return weekdays.contains(LifeDate.weekday(date))
-        case .everyDays: return (LifeDate.number(date) - LifeDate.number(start)) % max(1, every) == 0
+    /// for `weekdays`: 1 Sunday … 7 Saturday (the record counts from Monday)
+    public var weekdays: [Int] {
+        get { (raw["days"]?.array ?? []).compactMap(\.whole).filter { (1...7).contains($0) }.map(LifeDate.weekday(shared:)).sorted() }
+        set {
+            guard Set(newValue) != Set(weekdays) else { return }
+            raw["days"] = .array(Set(newValue).map(LifeDate.shared(weekday:)).sorted().map { .number(Double($0)) })
         }
     }
+    /// for `perWeek` how many days, for `everyDays` how many days apart
+    public var every: Int { get { max(1, whole("n") ?? 1) } set { if newValue != every { put(newValue, "n") } } }
+    public var paused: Bool { get { flag("paused") } set { put(newValue, "paused") } }
+
+    var schedule: [String: JSON] { raw.filter { ["freq", "days", "n", "paused"].contains($0.key) } }
 }
 
-public struct LifeHabits: Codable, Equatable, Sendable {
-    public var habits: [LifeHabit]
-    public init(habits: [LifeHabit] = []) { self.habits = habits }
+/// A schedule a habit had, with its last day.
+public struct LifePastSchedule: LifeSchedule {
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public var until: String { text("until") }
 }
 
-/// What was really done in a month: how much, by habit and day. Kept for good.
-public struct LifeHabitLog: Codable, Equatable, Sendable {
-    public var month: String
-    public var counts: [String: [String: Int]]
-    public init(month: String, counts: [String: [String: Int]] = [:]) { self.month = month; self.counts = counts }
+/// What a habit is: `life-h-ID`. What was done of it is in the months' records.
+public struct LifeHabit: LifeSchedule, Identifiable {
+    public static let prefix = "life-h-"
+    public typealias Repeat = LifeRepeat
+    public enum Unit: String, CaseIterable, Sendable { case times, minutes = "min", pages }
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(id: String = LifeHabit.prefix + newId(), name: String, category: String? = "personal", color: String = "#3fbf7f",
+                repeats: LifeRepeat = .daily, weekdays: [Int] = [], every: Int = 3, target: Int = 0, unit: Unit = .times,
+                start: String, end: String? = nil, goal: String? = nil) {
+        raw = ["id": .string(id), "life": "habit", "createdAt": .number(nowMillis()), "title": .string(name), "plan": .string(category ?? ""),
+               "color": .string(color), "freq": .string(repeats.rawValue), "n": .number(Double(every)), "target": .number(Double(target)),
+               "unit": .string(unit.rawValue), "start": .string(start), "paused": false]
+        self.weekdays = weekdays; self.end = end; self.goal = goal
+    }
+
+    public var name: String { get { text("title") } set { put(newValue, "title") } }
+    public var notes: String { get { text("note") } set { put(newValue, "note") } }
+    /// of the planner's categories
+    public var category: String? {
+        get { raw["plan"]?.string == nil ? "personal" : some("plan") }
+        set { if newValue != category { raw["plan"] = .string(newValue ?? "") } }
+    }
+    public var color: String { get { some("color") ?? "#3fbf7f" } set { if newValue != color { put(newValue, "color") } } }
+    /// how much makes a day complete; 0 = it is done or not
+    public var target: Int { get { max(0, whole("target") ?? 0) } set { put(newValue, "target") } }
+    public var unit: Unit { get { Unit(rawValue: text("unit")) ?? .times } set { if newValue != unit { raw["unit"] = .string(newValue.rawValue) } } }
+    public var start: String { get { text("start") } set { put(newValue, "start") } }
+    public var end: String? { get { some("end") } set { put(newValue, "end") } }
+    public var goal: String? { get { some("goal") } set { put(newValue, "goal") } }
+    public var past: [LifePastSchedule] { records("past") }
+
+    /// The schedule it had on that day.
+    public func schedule(on day: String) -> any LifeSchedule {
+        if let p = past.first(where: { day <= $0.until }) { return p }
+        return self
+    }
+
+    func holds(_ day: String) -> Bool { day >= start && (end.map { day <= $0 } ?? true) }
+
+    /// Is it on this day's list? One with a number of days a week stays until the others make that many.
+    public func isDue(on day: String, log: LifeHabitLog, firstWeekday: Int) -> Bool {
+        guard holds(day) else { return false }
+        let s = schedule(on: day)
+        if s.paused { return false }
+        switch s.repeats {
+        case .daily: return true
+        case .weekdays: return s.weekdays.contains(LifeDate.weekday(day))
+        case .everyDays: return !LifeDate.isDate(start) || (LifeDate.number(day) - LifeDate.number(start)) % s.every == 0
+        case .perWeek: return LifeDate.week(of: day, first: firstWeekday).filter { $0 != day && log.isDone(id, on: $0) }.count < s.every
+        }
+    }
+
+    /// As it is to be saved after a change: a new schedule counts from today, the days before keep the one they had.
+    public func saved(over before: LifeHabit?, today: String) -> LifeHabit {
+        var h = self
+        if h.start.isEmpty { h.start = before?.start ?? today }
+        guard let before, before.schedule != h.schedule else { return h }
+        var past = before.past
+        let yesterday = LifeDate.add(-1, to: today)
+        // (changed twice on one day: what it was in between never held)
+        if yesterday >= before.start, yesterday > (past.last?.until ?? "") {
+            var old = before.schedule
+            old["until"] = .string(yesterday)
+            past.append(LifePastSchedule(raw: old))
+        }
+        h.raw["past"] = JSON.array(past.map { .object($0.raw) }).only(!past.isEmpty)
+        return h
+    }
 }
 
+/// What was done in a month: `life-m-2027-01`. A day in `done` is complete, whatever `part` says; `part` is this
+/// app's own: how much was done of a habit that asks for an amount.
+public struct LifeMonth: LifeRecord {
+    public static func recordId(_ month: String) -> String { "life-m-" + month }
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init() { raw = ["life": "month"] }
+
+    public func days(_ key: String, _ habit: String) -> [String: Int] {
+        (raw[key]?[habit]?.object ?? [:]).compactMapValues { $0.whole ?? ($0.truthy ? 1 : nil) }.filter { $0.value > 0 }
+    }
+    public var habits: Set<String> { Set((raw["done"]?.object ?? [:]).keys).union((raw["part"]?.object ?? [:]).keys) }
+
+    mutating func put(_ key: String, _ habit: String, _ day: String, _ value: Int?) {
+        var all = raw[key]?.object ?? [:], days = all[habit]?.object ?? [:]
+        guard days[day]?.whole != value else { return }
+        days[day] = value.map { .number(Double($0)) }
+        all[habit] = .object(days)
+        raw[key] = .object(all)
+    }
+    /// `amount` of the habit on a day ("2027-01-02"); 0 = none.
+    public mutating func set(_ h: LifeHabit, on date: String, amount: Int) {
+        let day = String(date.suffix(2)), whole = amount >= max(1, h.target)
+        put("done", h.id, day, whole ? 1 : nil)
+        // (what is complete needs no amount, unless it was more)
+        put("part", h.id, day, amount > 0 && (!whole || amount > max(1, h.target)) ? amount : nil)
+    }
+}
+
+/// The months' records together: by habit, the days it was done and the amounts.
+public struct LifeHabitLog: Equatable, Sendable {
+    public private(set) var done: [String: Set<String>] = [:]
+    public private(set) var part: [String: [String: Int]] = [:]
+    public init() {}
+    public mutating func add(_ m: LifeMonth, month: String) {
+        for h in m.habits {
+            done[h, default: []].formUnion(m.days("done", h).keys.map { month + "-" + $0 })
+            part[h, default: [:]].merge(m.days("part", h).map { (month + "-" + $0.key, $0.value) }) { _, new in new }
+        }
+    }
+    public func isDone(_ habit: String, on date: String) -> Bool { done[habit]?.contains(date) ?? false }
+    /// How much of it: at least its target when it is done, else less than that.
+    public func amount(_ h: LifeHabit, on date: String) -> Int {
+        let whole = max(1, h.target), n = part[h.id]?[date] ?? 0
+        return isDone(h.id, on: date) ? max(whole, n) : min(n, whole - 1)
+    }
+    public func has(month: String) -> Bool { done.values.contains { $0.contains { $0.hasPrefix(month) } } }
+}
+
+/// Counted as the PC does, so both show the same numbers.
 public struct LifeHabitStats: Equatable, Sendable {
     public var expected = 0
     public var done = 0
+    public init() {}
     public var rate: Double? { expected > 0 ? min(1, Double(done) / Double(expected)) : nil }
     public var missed: Int { max(0, expected - done) }
 
-    /// `counts`: how much on each day. Only days up to `today` count; today itself only once it is done.
-    public static func of(_ h: LifeHabit, counts: [String: Int], days: [String], today: String, firstWeekday: Int) -> LifeHabitStats {
+    /// Only days up to `today` count; today itself only once it is done.
+    public static func of(_ h: LifeHabit, log: LifeHabitLog, days: [String], today: String, firstWeekday: Int) -> LifeHabitStats {
         var s = LifeHabitStats()
-        func complete(_ d: String) -> Bool { (counts[d] ?? 0) >= max(1, h.target) }
-        let past = days.filter { $0 < today || ($0 == today && complete($0)) }
-        if h.repeats == .perWeek {
-            var weeks: [String: (open: Int, done: Int)] = [:]
-            for d in past {
-                let w = LifeDate.week(of: d, first: firstWeekday)[0]
-                var v = weeks[w] ?? (0, 0)
-                if h.runs(on: d) { v.open += 1 }
-                if complete(d) { v.done += 1 }
-                weeks[w] = v
-            }
-            for v in weeks.values {
-                // a week that is cut short asks for no more than its share
-                let asked = Int((Double(h.every * v.open) / 7).rounded())
-                s.expected += max(asked, min(v.done, h.every))
-                s.done += min(v.done, h.every)
-            }
-        } else {
-            for d in past {
-                if complete(d) { s.done += 1; s.expected += 1 } else if h.scheduled(on: d) { s.expected += 1 }
+        var share = 0.0 // of the weeks, when it is due a number of days in one
+        for d in days where d <= today {
+            let done = log.isDone(h.id, on: d)
+            if done { s.done += 1 }
+            if d == today && !done { continue }
+            let sch = h.schedule(on: d)
+            if sch.repeats != .perWeek {
+                if done || h.isDue(on: d, log: log, firstWeekday: firstWeekday) { s.expected += 1 }
+            } else if !sch.paused, h.holds(d) {
+                share += Double(sch.every) / 7
             }
         }
+        s.expected += Int(share.rounded())
+        if share > 0 { s.expected = max(s.expected, 1) }
         return s
     }
 
-    /// Days done in a row (weeks, for a number of days a week): now, and the longest. Today not done yet breaks nothing.
-    public static func streaks(_ h: LifeHabit, counts: [String: Int], from: String, today: String, firstWeekday: Int) -> (now: Int, best: Int) {
-        func complete(_ d: String) -> Bool { (counts[d] ?? 0) >= max(1, h.target) }
-        let first = LifeDate.number(max(from, h.start)), last = LifeDate.number(today)
-        guard first <= last else { return (0, 0) }
+    /// Days done in a row (weeks, for a number of days a week): now, and the longest in the last year.
+    /// Today not done yet breaks nothing.
+    public static func streaks(_ h: LifeHabit, log: LifeHabitLog, today: String, firstWeekday: Int) -> (now: Int, best: Int) {
+        let year = LifeDate.add(-365, to: today)
+        var d = LifeDate.isDate(h.start) ? max(year, h.start) : year
         var now = 0, best = 0
         if h.repeats == .perWeek {
-            var d = LifeDate.week(of: LifeDate.key(first), first: firstWeekday)[0]
+            d = LifeDate.week(of: d, first: firstWeekday)[0]
             while d <= today {
-                let week = (0..<7).map { LifeDate.add($0, to: d) }
-                if week.filter(complete).count >= h.every { now += 1 }
-                else if week[6] < today, week.contains(where: { h.runs(on: $0) }) { now = 0 }
+                let week = (0..<7).filter { log.isDone(h.id, on: LifeDate.add($0, to: d)) }.count
+                let next = LifeDate.add(7, to: d)
+                if week >= h.schedule(on: d).every { now += 1 } else if next <= today { now = 0 }
                 best = max(best, now)
-                d = LifeDate.add(7, to: d)
+                d = next
             }
         } else {
-            for n in first...last {
-                let d = LifeDate.key(n)
-                if complete(d) { now += 1 } else if d != today, h.scheduled(on: d) { now = 0 }
+            while d <= today {
+                if log.isDone(h.id, on: d) { now += 1 }
+                else if d < today, h.isDue(on: d, log: log, firstWeekday: firstWeekday) { now = 0 }
                 best = max(best, now)
+                d = LifeDate.add(1, to: d)
             }
         }
         return (now, best)
-    }
-
-    /// The habits to do on a day. One with a number of days a week stays until that many are done.
-    public static func due(_ habits: [LifeHabit], on date: String, counts: [String: [String: Int]], firstWeekday: Int) -> [LifeHabit] {
-        habits.filter { h in
-            guard h.scheduled(on: date) else { return false }
-            guard h.repeats == .perWeek else { return true }
-            let others = LifeDate.week(of: date, first: firstWeekday).filter { $0 < date && (counts[h.id]?[$0] ?? 0) >= max(1, h.target) }
-            return others.count < h.every
-        }
     }
 }
 
 // MARK: - goals
 
-public struct LifeMilestone: Codable, Equatable, Identifiable, Sendable {
-    public var id: String
-    public var title: String
+public struct LifeMilestone: LifeRecord, Identifiable {
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(id: String = "s" + newId(), title: String) { raw = ["id": .string(id), "title": .string(title), "done": false] }
+    public var title: String { get { text("title") } set { put(newValue, "title") } }
+    public var done: Bool { flag("done") }
     /// the day it was reached
-    public var doneOn: String?
-    public init(id: String = newId(), title: String, doneOn: String? = nil) { self.id = id; self.title = title; self.doneOn = doneOn }
+    public var doneOn: String? { done ? some("doneOn") : nil }
+    public mutating func check(_ on: Bool, today: String) {
+        put(on, "done")
+        raw["doneOn"] = JSON.string(today).only(on)
+    }
 }
 
-public struct LifeGoal: Codable, Equatable, Identifiable, Sendable {
-    public enum Status: String, Codable, CaseIterable, Sendable { case idea, researching, waiting, planned, active, paused, completed, cancelled }
-    public enum Level: String, Codable, CaseIterable, Sendable { case none, year, month }
-    public enum Priority: Int, Codable, CaseIterable, Sendable { case low, normal, high }
-    public var id: String
-    public var title: String
-    public var notes: String
-    public var category: String?
-    public var created: String
-    public var target: String?
-    public var priority: Priority
-    public var status: Status
-    public var level: Level
+/// One goal: `life-g-ID`.
+public struct LifeGoal: LifeRecord, Identifiable {
+    public static let prefix = "life-g-"
+    public enum Status: String, CaseIterable, Sendable { case idea, researching, waiting, planned, active, paused, completed, cancelled }
+    public enum Level: String, CaseIterable, Sendable { case none = "", year = "annual", month = "monthly" }
+    public enum Priority: Int, CaseIterable, Sendable { case low, normal, high }
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(id: String = LifeGoal.prefix + newId(), title: String, category: String? = nil, level: Level = .none, parent: String? = nil) {
+        raw = ["id": .string(id), "life": "goal", "createdAt": .number(nowMillis()), "title": .string(title), "status": "idea"]
+        self.category = category; self.level = level; self.parent = parent
+    }
+
+    public var title: String { get { text("title") } set { put(newValue, "title") } }
+    public var about: String { get { text("desc") } set { put(newValue, "desc") } }
+    public var notes: String { get { text("notes") } set { put(newValue, "notes") } }
+    /// a name, not one of the planner's ids
+    public var category: String? { get { some("cat") } set { put(newValue, "cat") } }
+    public var created: Double { raw["createdAt"]?.double ?? 0 }
+    public var target: String? { get { some("target") } set { put(newValue, "target") } }
+    public var status: Status { get { Status(rawValue: text("status")) ?? .idea } set { if newValue != status { raw["status"] = .string(newValue.rawValue) } } }
+    public var level: Level { get { Level(rawValue: text("level")) ?? .none } set { if newValue != level { put(newValue.rawValue, "level") } } }
+    public var priority: Priority {
+        get { text("prio") == "high" ? .high : text("prio") == "low" ? .low : .normal }
+        set { put(newValue == .normal ? "" : newValue == .high ? "high" : "low", "prio") }
+    }
     /// the larger goal it belongs to
-    public var parent: String?
-    public var milestones: [LifeMilestone]
+    public var parent: String? { get { some("parent") } set { put(newValue, "parent") } }
+    public var milestones: [LifeMilestone] { get { records("milestones") } set { put(newValue, "milestones") } }
     /// set by hand, 0…100; used only without milestones
-    public var percent: Int?
-    public init(id: String = newId(), title: String, notes: String = "", category: String? = nil, created: String, target: String? = nil,
-                priority: Priority = .normal, status: Status = .idea, level: Level = .none, parent: String? = nil,
-                milestones: [LifeMilestone] = [], percent: Int? = nil) {
-        self.id = id; self.title = title; self.notes = notes; self.category = category; self.created = created; self.target = target
-        self.priority = priority; self.status = status; self.level = level; self.parent = parent
-        self.milestones = milestones; self.percent = percent
-    }
-    /// From the milestones, else what you set; nil when there is nothing to measure by.
+    public var percent: Int? { get { whole("progress").map { min(100, max(0, $0)) } } set { if newValue != percent { put(newValue, "progress") } } }
+
+    /// All of it when completed, else from the milestones, else what you set; nil when there is nothing to measure by.
     public var progress: Double? {
-        if !milestones.isEmpty { return Double(milestones.filter { $0.doneOn != nil }.count) / Double(milestones.count) }
-        return percent.map { Double(min(100, max(0, $0))) / 100 }
+        if status == .completed { return 1 }
+        let m = milestones
+        if !m.isEmpty { return Double(m.filter(\.done).count) / Double(m.count) }
+        return percent.map { Double($0) / 100 }
+    }
+    /// As it is to be saved: a completed goal has its day.
+    public func saved(today: String) -> LifeGoal {
+        var g = self
+        if g.status != .completed { g.raw["doneOn"] = nil } else if g.some("doneOn") == nil { g.raw["doneOn"] = .string(today) }
+        return g
     }
 }
 
-public struct LifeGoals: Codable, Equatable, Sendable {
+public struct LifeGoals: Equatable, Sendable {
+    /// (the ones that were not deleted)
     public var goals: [LifeGoal]
-    public init(goals: [LifeGoal] = []) { self.goals = goals }
+    public init(goals: [LifeGoal] = []) { self.goals = goals.filter { !$0.deleted }.sorted { ($0.created, $0.id) < ($1.created, $1.id) } }
 
     /// Goals that can hold this one: never itself or one that is inside it.
     public func parents(for id: String) -> [LifeGoal] {
@@ -293,133 +368,62 @@ public struct LifeGoals: Codable, Equatable, Sendable {
             return true
         }
     }
-    /// Gone for good; the goals inside it stand alone.
-    public mutating func remove(_ id: String) {
-        goals.removeAll { $0.id == id }
-        for i in goals.indices where goals[i].parent == id { goals[i].parent = nil }
-    }
-}
-
-// MARK: - journal
-
-public struct LifeEntry: Codable, Equatable, Identifiable, Sendable {
-    public var date: String
-    public var title: String
-    public var text: String
-    /// ids of picture files, in their order on the page
-    public var photos: [String]
-    /// the one chosen for the list
-    public var thumbnail: String?
-    public var event: String?
-    public var goal: String?
-    public var id: String { date }
-    public init(date: String, title: String = "", text: String = "", photos: [String] = []) {
-        self.date = date; self.title = title; self.text = text; self.photos = photos
-    }
-    public var isEmpty: Bool { title.isEmpty && text.isEmpty && photos.isEmpty }
-    /// The picture beside the entry in the list (never changes the page). `turn` varies it; 0 = the first.
-    public func listPhoto(turn: Int = 0) -> String? {
-        if let t = thumbnail, photos.contains(t) { return t }
-        return photos.isEmpty ? nil : photos[abs(turn % photos.count)]
-    }
-}
-
-// MARK: - the planner with what comes from the other books
-
-extension LifeDay {
-    /// The day with its reminders and habits among the tasks. They are only shown: `kept(from:)` takes out again
-    /// what nobody changed. A record that was deleted leaves today and later; past days stay as they were.
-    public func merged(calendar: LifeCalendar, habits: [LifeHabit], due: [LifeHabit], done: Set<String>, today: String) -> LifeDay {
-        var d = self
-        let gone = Set(hidden ?? [])
-        if date >= today {
-            let known = Set(calendar.events.map(\.source) + habits.map(\.source))
-            let lost = Set(d.tasks.filter { t in t.source.map { !known.contains($0) } ?? false && !t.done }.map(\.id))
-            d.tasks.removeAll { lost.contains($0.id) }
-            d.blocks.removeAll { lost.contains($0.task) }
-        }
-        func put(_ source: String, _ title: String, _ list: LifeList, _ category: String?, _ goal: String?) {
-            if let i = d.tasks.firstIndex(where: { $0.source == source }) {
-                d.tasks[i].title = title
-                d.tasks[i].category = category
-            } else if !gone.contains(source) {
-                d.tasks.append(LifeTask(id: source, title: title, list: list, category: category, source: source, goal: goal))
-            }
-        }
-        for e in calendar.reminders(on: date) { put(e.source, e.title, .main, e.category, e.goal) }
-        for h in due { put(h.source, h.name, .side, h.category, h.goal) }
-        for i in d.tasks.indices { if let s = d.tasks[i].source, s.hasPrefix("habit:") { d.tasks[i].done = done.contains(String(s.dropFirst(6))) } }
-        return d
-    }
-
-    /// What is saved after a change to the merged day.
-    public func kept(from before: LifeDay) -> LifeDay {
-        var d = self
-        let now = Set(tasks.compactMap(\.source))
-        let off = before.tasks.compactMap(\.source).filter { !now.contains($0) }
-        if !off.isEmpty { d.hidden = Array(Set((hidden ?? []) + off)).sorted() }
-        d.tasks.removeAll { t in
-            guard let s = t.source else { return false }
-            let checked = t.done && !s.hasPrefix("habit:")
-            return !checked && t.subtasks.isEmpty && t.state == .open && !blocks.contains { $0.task == t.id }
-        }
-        return d
-    }
-
-    /// Move a task one place among the ones of its list.
-    public mutating func shift(_ id: String, by step: Int) {
-        guard let i = tasks.firstIndex(where: { $0.id == id }) else { return }
-        let sibs = tasks.indices.filter { tasks[$0].list == tasks[i].list && tasks[$0].state == .open && tasks[$0].source == nil }
-        guard let k = sibs.firstIndex(of: i), sibs.indices.contains(k + step) else { return }
-        tasks.swapAt(i, sibs[k + step])
-    }
 }
 
 // MARK: - weekly review
 
-public struct LifeReview: Equatable, Sendable {
+/// The note of a week: `life-w-` and the week's first day.
+public struct LifeWeek: LifeRecord {
+    public static func recordId(_ first: String) -> String { "life-w-" + first }
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init() { raw = ["life": "review"] }
+    public var note: String { get { text("note") } set { put(newValue, "note") } }
+    public var done: Bool { flag("done") }
+    public mutating func finish(today: String) { put(true, "done"); raw["doneOn"] = .string(today) }
+}
+
+public struct LifeReview: Sendable {
     public var days: [String]
-    public var done: [LifeCarry.Entry]
-    public var open: [LifeCarry.Entry]
-    public var carried: [LifeCarry.Entry]
+    public var done: [LifeCarry.Entry] = []
+    public var open: [LifeCarry.Entry] = []
+    public var carried: [LifeCarry.Entry] = []
+    public var dropped: [LifeCarry.Entry] = []
     /// planned minutes by category id ("" = none)
-    public var minutes: [String: Int]
+    public var minutes: [String: Int] = [:]
     public var events: [LifeEvent]
-    public var milestones: [String]
+    public var milestones: [String] = []
     public var upcoming: [LifeEvent]
 
-    /// The week to look at, for a day in it or right after it.
-    public static func week(today: String, settings: LifeSettings) -> [String] {
-        let w = LifeDate.week(of: today, first: settings.firstWeekday)
-        return settings.reviewsPrevious == true ? LifeDate.week(of: LifeDate.add(-7, to: today), first: settings.firstWeekday) : w
-    }
-    /// From the review day on until the week ends, unless it was done.
-    public static func isDue(today: String, settings: LifeSettings) -> Bool {
-        let day = settings.reviewDay ?? 7
-        let since = { (d: Int) in (d - settings.firstWeekday + 7) % 7 }
-        return since(LifeDate.weekday(today)) >= since(day) && settings.reviewed != week(today: today, settings: settings)[0]
+    /// The first day of the week that is (or was last) to be reviewed; nil when no review is wanted.
+    public static func week(today: String, settings: LifeSettings) -> String? {
+        guard settings.reviewOn else { return nil }
+        let first = settings.firstWeekday
+        // asked on the week's last day, or its first when it looks at the week before, unless another was chosen
+        let ask = settings.reviewDay ?? (settings.reviewsPrevious ? first : (first + 5) % 7 + 1)
+        let asked = LifeDate.add(-((LifeDate.weekday(today) - ask + 7) % 7), to: today)
+        let week = LifeDate.week(of: asked, first: first)[0]
+        return settings.reviewsPrevious ? LifeDate.add(-7, to: week) : week
     }
 
-    public init(days: [String], records: [LifeDay], settings: LifeSettings, calendar: LifeCalendar, goals: LifeGoals, today: String) {
-        self.days = days
-        let all = records.filter { days.contains($0.date) }.sorted { $0.date < $1.date }
-        func pick(_ f: (LifeTask) -> Bool) -> [LifeCarry.Entry] {
-            all.flatMap { d in d.tasks.filter(f).map { LifeCarry.Entry(date: d.date, task: $0) } }
-        }
-        done = pick { $0.done && $0.source?.hasPrefix("habit:") != true }
-        open = pick { !$0.done && $0.state == .open && $0.source == nil }
-        carried = pick { $0.state == .moved }
-        var m: [String: Int] = [:]
-        for d in all {
-            for b in d.blocks {
-                let t = d.minutes(of: b)
-                if t > 0 { m[settings.category(d.task(b.task)?.category)?.id ?? "", default: 0] += t }
+    /// `items`: what a day holds besides its own tasks counts too (events and habits that were given time).
+    public init(week first: String, records: [LifeDay], calendar: LifeCalendar, goals: LifeGoals, today: String,
+                items: (LifeDay) -> [LifeItem]) {
+        days = (0..<7).map { LifeDate.add($0, to: first) }
+        for d in records.filter({ days.contains($0.date) }).sorted(by: { $0.date < $1.date }) {
+            for t in d.tasks {
+                let e = LifeCarry.Entry(date: d.date, task: t)
+                if t.done { done.append(e) } else if t.to != nil { carried.append(e) } else if t.dropped { dropped.append(e) } else { open.append(e) }
             }
+            // what is planned for later is not time already given; what went on to another day was planned here
+            if d.date > today { continue }
+            for i in d.tasks.map(LifeItem.init) + items(d).filter({ $0.task == nil }) where i.given > 0 { minutes[i.category ?? "", default: 0] += i.given }
         }
-        minutes = m
-        events = calendar.from(days[0], to: days[days.count - 1])
-        milestones = goals.goals.flatMap { g in g.milestones.filter { $0.doneOn.map(days.contains) ?? false }.map { g.title + ": " + $0.title } }
-        let next = max(LifeDate.add(1, to: days[days.count - 1]), today)
-        upcoming = calendar.from(next, to: LifeDate.add(6, to: next)).filter { $0.status == .planned }
+        events = calendar.from(first, to: days[6])
+        upcoming = calendar.from(LifeDate.add(1, to: days[6]), to: LifeDate.add(7, to: days[6])).filter { $0.status == .open }
+        for g in goals.goals {
+            milestones += g.milestones.filter { $0.doneOn.map(days.contains) ?? false }.map { g.title + ": " + $0.title }
+            if g.status == .completed, let on = g.raw["doneOn"]?.string, days.contains(on) { milestones.append(g.title + ": completed") }
+        }
     }
 }

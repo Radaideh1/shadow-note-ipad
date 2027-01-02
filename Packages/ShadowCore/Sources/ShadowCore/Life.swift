@@ -1,19 +1,15 @@
 import Foundation
 
-// The Life bag's own records and rules. Each is kept as one page record with no item ("life-settings",
-// "life-day-2027-01-02"), in its `life` field, so it is saved and synced like a page.
-// (A field added later must be optional: a record written without it has to stay readable.)
+// The Daily Planner: one record for each day ("life-d-2027-01-02") with its tasks and the time given to them.
+// Events and habits are never written among the tasks: they are worked out when a day is shown, and only what
+// belongs to them on that day (their time, or that they were taken off) is kept, in `extra`.
 
-public struct LifeCategory: Codable, Equatable, Identifiable, Sendable {
-    public var id: String
-    public var name: String
-    public var color: String
-    public init(id: String = newId(), name: String, color: String) {
-        self.id = id; self.name = name; self.color = color
-    }
+public enum LifePeriod {
+    public static let keys = ["fajr", "dhuhr", "asr", "maghrib", "isha"]
+    public static func index(_ key: String) -> Int? { keys.firstIndex(of: key) }
 }
 
-public enum LifeList: String, Codable, CaseIterable, Sendable {
+public enum LifeList: String, CaseIterable, Sendable {
     case main, study, side
     public var title: String {
         switch self {
@@ -24,144 +20,223 @@ public enum LifeList: String, Codable, CaseIterable, Sendable {
     }
 }
 
-public struct LifeSubtask: Codable, Equatable, Identifiable, Sendable {
-    public var id: String
-    public var title: String
-    public var minutes: Int
-    public var done: Bool
-    public init(id: String = newId(), title: String, minutes: Int = 0, done: Bool = false) {
-        self.id = id; self.title = title; self.minutes = minutes; self.done = done
+public struct LifeSubtask: LifeRecord, Identifiable {
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(id: String = "s" + newId(), title: String, minutes: Int = 0, done: Bool = false) {
+        raw = ["id": .string(id), "title": .string(title), "min": .number(Double(minutes)), "done": .bool(done)]
+    }
+    public var title: String { get { text("title") } set { put(newValue, "title") } }
+    public var minutes: Int { get { max(0, whole("min") ?? 0) } set { put(newValue, "min") } }
+    public var done: Bool { get { flag("done") } set { put(newValue, "done") } }
+}
+
+/// Time given to something in one of the five periods.
+public struct LifeAlloc: LifeRecord {
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(period: Int, minutes: Int, part: String? = nil) {
+        raw = ["p": .string(LifePeriod.keys[min(max(period, 0), 4)]), "min": .number(Double(min(1440, max(1, minutes))))]
+        if let part { raw["sub"] = .string(part) }
+    }
+    /// 0 Fajr … 4 Isha; nil = a name this version does not know
+    public var period: Int? { LifePeriod.index(text("p")) }
+    public var minutes: Int { max(0, whole("min") ?? 0) }
+    /// the step it is for
+    public var part: String? { some("sub") }
+    /// Another period, time or step; the rest as it was.
+    public func changed(period: Int, minutes: Int, part: String?) -> LifeAlloc {
+        var a = self
+        a.raw.merge(LifeAlloc(period: period, minutes: minutes).raw) { _, new in new }
+        a.raw["sub"] = part.map(JSON.string)
+        return a
     }
 }
 
-public struct LifeTask: Codable, Equatable, Identifiable, Sendable {
-    public enum State: String, Codable, Sendable { case open, moved, dropped }
-    public var id: String
-    public var title: String
-    public var list: LifeList
-    public var category: String?
-    public var done: Bool
-    public var subtasks: [LifeSubtask]
-    /// the day it was carried over from
-    public var from: String?
-    public var state: State
-    /// "event:<id>" or "habit:<id>": shown here for that record, which stays where it is
-    public var source: String?
-    /// the goal it works towards
-    public var goal: String?
-    public init(id: String = newId(), title: String, list: LifeList, category: String? = nil, done: Bool = false,
-                subtasks: [LifeSubtask] = [], from: String? = nil, state: State = .open,
-                source: String? = nil, goal: String? = nil) {
-        self.id = id; self.title = title; self.list = list; self.category = category; self.done = done
-        self.subtasks = subtasks; self.from = from; self.state = state; self.source = source; self.goal = goal
-    }
-    public var subtaskMinutes: Int { subtasks.reduce(0) { $0 + $1.minutes } }
-}
-
-/// Time given to a task in one of the five periods.
-public struct LifeBlock: Codable, Equatable, Identifiable, Sendable {
-    public var id: String
-    public var task: String
-    /// 0 Fajr, 1 Dhuhr, 2 Asr, 3 Maghrib, 4 Isha
-    public var period: Int
-    public var minutes: Int
-    public init(id: String = newId(), task: String, period: Int, minutes: Int) {
-        self.id = id; self.task = task; self.period = period; self.minutes = minutes
-    }
-}
-
-/// When the day starts or ends: around a prayer (offset 0 follows it) or at a fixed time.
-public struct LifeBound: Codable, Equatable, Sendable {
-    public var fixed: Bool
-    /// 0…4 as above
-    public var prayer: Int
-    /// minutes before (negative) or after the prayer
-    public var offset: Int
-    /// minutes after midnight, when fixed
-    public var clock: Int
-    public init(fixed: Bool = false, prayer: Int = 0, offset: Int = 0, clock: Int = 0) {
-        self.fixed = fixed; self.prayer = prayer; self.offset = offset; self.clock = clock
-    }
-    public func time(_ prayers: [Int]) -> Int {
-        fixed ? clock : prayers[min(max(prayer, 0), 4)] + offset
-    }
-}
-
-public struct LifeDay: Codable, Equatable, Sendable {
-    public var date: String
-    public var tasks: [LifeTask]
-    public var blocks: [LifeBlock]
-    /// this day only, when it differs from the usual
-    public var wake: LifeBound?
-    public var sleep: LifeBound?
-    /// sources taken off this day (the event or habit itself is untouched)
-    public var hidden: [String]?
-    public init(date: String, tasks: [LifeTask] = [], blocks: [LifeBlock] = []) {
-        self.date = date; self.tasks = tasks; self.blocks = blocks
+public struct LifeTask: LifeRecord, Identifiable {
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(id: String = "t" + newId(), title: String, list: LifeList, category: String? = nil, done: Bool = false,
+                minutes: Int = 0, subtasks: [LifeSubtask] = [], from: String? = nil, goal: String? = nil, event: String? = nil) {
+        raw = ["id": .string(id), "area": .string(list.rawValue), "title": .string(title), "cat": .string(category ?? ""),
+               "min": .number(Double(minutes)), "done": .bool(done)]
+        self.subtasks = subtasks; self.from = from; self.goal = goal; self.event = event
     }
 
-    public func task(_ id: String) -> LifeTask? { tasks.first { $0.id == id } }
-
-    /// Tasks shown in a list (not the ones moved away or removed).
-    public func open(_ list: LifeList) -> [LifeTask] { tasks.filter { $0.list == list && $0.state == .open } }
-
-    public mutating func remove(task id: String) {
-        tasks.removeAll { $0.id == id }
-        blocks.removeAll { $0.task == id }
+    public var title: String { get { text("title") } set { put(newValue, "title") } }
+    public var list: LifeList {
+        get { LifeList(rawValue: text("area")) ?? .main }
+        set { if newValue != list { raw["area"] = .string(newValue.rawValue) } }
     }
-
-    /// The time a block counts for: its own, else what its task's subtasks add up to.
-    public func minutes(of block: LifeBlock) -> Int {
-        block.minutes > 0 ? block.minutes : (task(block.task)?.subtaskMinutes ?? 0)
+    public var category: String? { get { some("cat") } set { put(newValue, "cat") } }
+    public var done: Bool { flag("done") }
+    public mutating func check(_ on: Bool, today: String) {
+        put(on, "done")
+        raw["doneOn"] = JSON.string(today).only(on)
+    }
+    public var subtasks: [LifeSubtask] { get { records("subs") } set { put(newValue, "subs") } }
+    /// its own time, when its steps have none
+    public var minutes: Int { get { max(0, whole("min") ?? 0) } set { put(newValue, "min") } }
+    /// how long it takes: its steps together, else its own time
+    public var length: Int {
+        let parts = subtasks.reduce(0) { $0 + $1.minutes }
+        return parts > 0 ? parts : minutes
+    }
+    public var alloc: [LifeAlloc] {
+        get { records("alloc") }
+        set { if newValue != alloc { raw["alloc"] = JSON.array(newValue.map { .object($0.raw) }).only(!newValue.isEmpty) } }
+    }
+    /// the day it went on to (it stays here for the review)
+    public var to: String? { some("to") }
+    /// the first day it was on
+    public var from: String? { get { some("from") } set { put(newValue, "from") } }
+    /// taken off a day that was over
+    public var dropped: Bool { flag("drop") }
+    public var shown: Bool { !dropped && to == nil }
+    public var left: Bool { shown && !done }
+    public var note: String { get { text("note") } set { put(newValue, "note") } }
+    public var goal: String? { get { some("goal") } set { put(newValue, "goal") } }
+    public var event: String? { get { some("event") } set { put(newValue, "event") } }
+    /// Time given to a step that is gone is the whole task's.
+    mutating func tidy() {
+        let parts = Set(subtasks.map(\.id))
+        alloc = alloc.map { a in
+            guard let p = a.part, !parts.contains(p) else { return a }
+            var b = a
+            b.raw["sub"] = nil
+            return b
+        }
     }
 }
 
-public struct LifeSettings: Codable, Equatable, Sendable {
-    public var city: String
-    public var latitude: Double
-    public var longitude: Double
-    /// hours from Greenwich; nil = this iPad's time zone
-    public var zone: Double?
-    public var method: PrayerMethod
-    public var wake: LifeBound
-    public var sleep: LifeBound
-    public var categories: [LifeCategory]
-    // added later, so optional: older records do not have them
-    /// 1 Sunday … 7 Saturday
-    public var weekStart: Int?
-    public var reviewDay: Int?
-    /// the review looks back at the week before (else at the current one)
-    public var reviewsPrevious: Bool?
-    /// first day of the last week reviewed
-    public var reviewed: String?
-    public var weatherOff: Bool?
-    public var forecastDays: Int?
-    public var hidePastEvents: Bool?
-    public var variedThumbnails: Bool?
-    /// the dashboard's parts in their order; the ones not named are hidden
-    public var widgets: [String]?
+public struct LifeDay: LifeRecord {
+    public static func recordId(_ date: String) -> String { "life-d-" + date }
+    public var raw: [String: JSON]
+    public init(raw: [String: JSON]) { self.raw = raw }
+    public init(date: String, tasks: [LifeTask] = []) {
+        raw = ["life": "day", "date": .string(date)]
+        if !tasks.isEmpty { self.tasks = tasks }
+    }
 
-    public var firstWeekday: Int { weekStart ?? 1 }
+    public var date: String { some("date") ?? String(id.dropFirst(7)) }
+    public var tasks: [LifeTask] { get { records("tasks") } set { put(newValue, "tasks") } }
+    public func task(_ id: String) -> LifeTask? { tasks.first { $0.id == id && $0.to == nil } }
 
-    public static let standard = LifeSettings(
-        city: "Amman", latitude: 31.95, longitude: 35.93, zone: 3, method: .jordan,
-        wake: LifeBound(prayer: 0), sleep: LifeBound(prayer: 4, offset: 240),
-        categories: [LifeCategory(id: "study", name: "Study", color: "#539bf5"),
-                     LifeCategory(id: "project", name: "Projects", color: "#986ee2"),
-                     LifeCategory(id: "personal", name: "Personal", color: "#57ab5a"),
-                     LifeCategory(id: "reading", name: "Reading", color: "#f0883e")])
+    public var extra: [String: JSON] { raw["extra"]?.object ?? [:] }
+    public func isOff(_ id: String) -> Bool { extra[id]?["off"]?.truthy ?? false }
+    private mutating func changeExtra(_ id: String, _ change: (inout [String: JSON]) -> Void) {
+        var all = extra, x = all[id]?.object ?? [:]
+        change(&x)
+        all[id] = .object(x)
+        raw["extra"] = .object(all)
+    }
+    /// The event or habit itself stays.
+    public mutating func takeOff(_ id: String) { changeExtra(id) { $0["off"] = true; $0["alloc"] = nil } }
 
-    public func category(_ id: String?) -> LifeCategory? { categories.first { $0.id == id } }
+    /// The time given to a task, or to an event or a habit (by its whole id).
+    public func alloc(_ id: String) -> [LifeAlloc] {
+        if let t = task(id) { return t.alloc }
+        return (extra[id]?["alloc"]?.array ?? []).compactMap { $0.object.map(LifeAlloc.init(raw:)) }
+    }
+    public mutating func setAlloc(_ id: String, _ new: [LifeAlloc]) {
+        guard new != alloc(id) else { return }
+        if task(id) != nil { change(id) { $0.alloc = new } } else if id.hasPrefix("life-") {
+            changeExtra(id) { x in x["alloc"] = JSON.array(new.map { .object($0.raw) }).only(!new.isEmpty) }
+        }
+    }
 
-    /// Fajr, Dhuhr, Asr, Maghrib, Isha in minutes after midnight.
-    public func prayers(year: Int, month: Int, day: Int, deviceZone: Double) -> [Int] {
-        PrayerTimes.compute(year: year, month: month, day: day, latitude: latitude, longitude: longitude,
-                            zone: zone ?? deviceZone, method: method)
+    public mutating func change(_ id: String, _ edit: (inout LifeTask) -> Void) {
+        var all = tasks
+        guard let i = all.firstIndex(where: { $0.id == id && $0.to == nil }) else { return }
+        edit(&all[i])
+        all[i].tidy()
+        tasks = all
+    }
+
+    /// this day only: minutes after its midnight. Both or none.
+    public var own: (wake: Int, sleep: Int)? {
+        guard let w = whole("wake"), let s = whole("sleep") else { return nil }
+        return (w, s)
+    }
+    public mutating func setOwn(_ b: (wake: Int, sleep: Int)?) { put(b?.wake, "wake"); put(b?.sleep, "sleep") }
+
+    /// Take a task away. On a day that is over it stays as not done, for the review.
+    public mutating func remove(_ id: String, today: String) {
+        guard let t = task(id) else { return }
+        if date < today { change(id) { $0.raw["drop"] = true } } else { tasks.removeAll { $0 == t } }
+    }
+
+    /// Move a task one place among the shown ones of its list.
+    public mutating func shift(_ id: String, by step: Int) {
+        var all = tasks
+        guard let i = all.firstIndex(where: { $0.id == id && $0.shown }) else { return }
+        let sibs = all.indices.filter { all[$0].list == all[i].list && all[$0].shown }
+        guard let k = sibs.firstIndex(of: i), sibs.indices.contains(k + step) else { return }
+        all.swapAt(i, sibs[k + step])
+        tasks = all
+    }
+
+    /// A task goes to another day, without the time it was given. Save `new` first: if anything stops in between,
+    /// the task is there twice and not gone.
+    public static func move(_ id: String, from old: inout LifeDay, to new: inout LifeDay, today: String) {
+        guard old.date != new.date, let t = old.task(id) else { return }
+        var copy = t
+        for k in ["alloc", "drop"] { copy.raw[k] = nil }
+        if t.from == nil { copy.from = old.date }
+        new.tasks = new.tasks.filter { $0.id != id } + [copy] // (back to where it was)
+        // planned for later after all: nothing to remember
+        if old.date < today { old.change(id) { $0.raw["to"] = .string(new.date) } } else { old.tasks.removeAll { $0 == t } }
+    }
+}
+
+/// Something to do on a day: a task, or an event or habit that shows there.
+public struct LifeItem: Identifiable, Equatable, Sendable {
+    public enum Source: Equatable, Sendable { case task(LifeTask), event(LifeEvent), habit(LifeHabit) }
+    public let id: String
+    public let source: Source
+    public let list: LifeList
+    public let title: String
+    public let category: String?
+    /// how long it is meant to take; 0 = not said
+    public let minutes: Int
+    public let done: Bool
+    public let alloc: [LifeAlloc]
+    public var given: Int { alloc.reduce(0) { $0 + $1.minutes } }
+    public var task: LifeTask? { if case .task(let t) = source { return t }; return nil }
+    public var event: LifeEvent? { if case .event(let e) = source { return e }; return nil }
+    public var habit: LifeHabit? { if case .habit(let h) = source { return h }; return nil }
+
+    init(_ t: LifeTask) {
+        id = t.id; source = .task(t); list = t.list; title = t.title; category = t.category
+        minutes = t.length; done = t.done; alloc = t.alloc
+    }
+
+    /// All there is to do on a day: its events and reminders, its tasks, its habits.
+    public static func all(_ day: LifeDay, events: [LifeEvent], habits: [LifeHabit], log: LifeHabitLog, firstWeekday: Int) -> [LifeItem] {
+        var out: [LifeItem] = []
+        for e in LifeEvent.sorted(events.filter { $0.shows(on: day.date) }) where !day.isOff(e.id) {
+            var long = 0
+            if e.date == day.date, let a = e.start, let b = e.end, b > a { long = b - a }
+            out.append(LifeItem(id: e.id, source: .event(e), title: e.title, category: e.category, minutes: long, done: e.status == .done, alloc: day.alloc(e.id)))
+        }
+        out += day.tasks.filter(\.shown).map(LifeItem.init)
+        for h in habits where !h.deleted {
+            let done = log.isDone(h.id, on: day.date)
+            guard done || (h.isDue(on: day.date, log: log, firstWeekday: firstWeekday) && !day.isOff(h.id)) else { continue }
+            out.append(LifeItem(id: h.id, source: .habit(h), title: h.name, category: h.category,
+                                minutes: h.unit == .minutes ? h.target : 0, done: done, alloc: day.alloc(h.id)))
+        }
+        return out
+    }
+
+    private init(id: String, source: Source, title: String, category: String?, minutes: Int, done: Bool, alloc: [LifeAlloc]) {
+        self.id = id; self.source = source; list = .main; self.title = title; self.category = category
+        self.minutes = minutes; self.done = done; self.alloc = alloc
     }
 }
 
 /// The day cut into its five periods, and what is planned in them.
-public struct LifePlan: Equatable, Sendable {
+public struct LifePlan: Sendable {
     public struct Period: Equatable, Sendable {
         public var start: Int
         public var end: Int
@@ -180,34 +255,26 @@ public struct LifePlan: Equatable, Sendable {
     public var free: Int { max(0, length - planned) }
     public var over: Int { max(0, planned - length) }
 
-    public static func == (a: LifePlan, b: LifePlan) -> Bool {
-        a.wake == b.wake && a.sleep == b.sleep && a.periods == b.periods
-            && a.byCategory.map(\.id) == b.byCategory.map(\.id) && a.byCategory.map(\.minutes) == b.byCategory.map(\.minutes)
-    }
-
-    public init(day: LifeDay, settings: LifeSettings, prayers: [Int]) {
-        let wake = (day.wake ?? settings.wake).time(prayers)
-        var sleep = (day.sleep ?? settings.sleep).time(prayers)
-        // going to bed after midnight
-        while sleep <= wake { sleep += 24 * 60 }
-        let cuts = [wake, prayers[1], prayers[2], prayers[3], prayers[4], sleep]
-        var periods: [Period] = []
-        for i in 0..<5 {
-            let start = min(max(cuts[i], wake), sleep)
-            let end = i == 4 ? sleep : min(max(cuts[i + 1], start), sleep)
-            periods.append(Period(start: start, end: end, planned: 0))
+    public init(_ items: [LifeItem], bounds: (wake: Int, sleep: Int), prayers: [Int]) {
+        wake = bounds.wake; sleep = bounds.sleep
+        // the first begins with the day and the last ends with it
+        let cuts = [min(prayers[0], wake), prayers[1], prayers[2], prayers[3], prayers[4], max(prayers[4], sleep)]
+        periods = (0..<5).map { i in
+            Period(start: min(max(cuts[i], bounds.wake), bounds.sleep), end: min(max(cuts[i + 1], bounds.wake), bounds.sleep), planned: 0)
         }
         var totals: [String: Int] = [:]
-        for b in day.blocks where (0..<5).contains(b.period) {
-            let m = day.minutes(of: b)
-            periods[b.period].planned += m
-            let c = settings.category(day.task(b.task)?.category)?.id ?? ""
-            if m > 0 { totals[c, default: 0] += m }
+        for item in items {
+            for a in item.alloc {
+                guard let p = a.period, a.minutes > 0 else { continue }
+                periods[p].planned += a.minutes
+                totals[item.category ?? "", default: 0] += a.minutes
+            }
         }
-        self.wake = wake
-        self.sleep = sleep
-        self.periods = periods
-        byCategory = totals.map { (id: $0.key, minutes: $0.value) }.sorted { $0.minutes == $1.minutes ? $0.id < $1.id : $0.minutes > $1.minutes }
+        byCategory = Self.sorted(totals)
+    }
+
+    public static func sorted(_ totals: [String: Int]) -> [(id: String, minutes: Int)] {
+        totals.map { (id: $0.key, minutes: $0.value) }.sorted { $0.minutes == $1.minutes ? $0.id < $1.id : $0.minutes > $1.minutes }
     }
 }
 
@@ -218,23 +285,11 @@ public enum LifeCarry {
         public init(date: String, task: LifeTask) { self.date = date; self.task = task }
     }
 
-    /// Unfinished tasks of the days before `date`, oldest first.
+    /// Not done on a day that is over, and not decided about yet; oldest first.
     public static func open(_ days: [LifeDay], before date: String) -> [Entry] {
         days.filter { $0.date < date }.sorted { $0.date < $1.date }.flatMap { d in
-            d.tasks.filter { !$0.done && $0.state == .open && $0.source == nil }.map { Entry(date: d.date, task: $0) }
+            d.tasks.filter(\.left).map { Entry(date: d.date, task: $0) }
         }
-    }
-
-    /// Move a task to another day: a copy goes there, the old one stays as "moved".
-    public static func move(_ id: String, from: inout LifeDay, to: inout LifeDay) {
-        guard let i = from.tasks.firstIndex(where: { $0.id == id }), from.date != to.date else { return }
-        var copy = from.tasks[i]
-        copy.id = newId()
-        copy.from = from.date
-        copy.state = .open
-        to.tasks.append(copy)
-        from.tasks[i].state = .moved
-        from.blocks.removeAll { $0.task == id }
     }
 }
 

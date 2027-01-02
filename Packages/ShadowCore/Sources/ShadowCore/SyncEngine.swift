@@ -23,6 +23,8 @@ public final class SyncEngine {
     public var onLibraryChange: (() -> Void)?
     /// Called when the server confirmed what we sent (fewer changes are waiting).
     public var onAcknowledged: (() -> Void)?
+    /// Everything the server had is here (once in each connection).
+    public var onCaughtUp: (() -> Void)?
 
     /// A push is on its way and not acknowledged yet.
     public private(set) var busy = false
@@ -106,6 +108,7 @@ public final class SyncEngine {
             if !library.state.syncedOnce { library.queueEverything(except: received); library.markSyncedOnce() }
             status = .ok
             requestWanted()
+            onCaughtUp?()
             push()
         case "ack":
             busy = false; busySince = nil
@@ -116,6 +119,8 @@ public final class SyncEngine {
                 theirs[d.id] = d.updatedAt
                 // (a copy that could not be saved, a full disk: ours stays unsent rather than being replaced)
                 if library.isConflict(d), !keepBoth(d) { unsaved.insert(d.id) }
+                // put together with theirs: not sent yet
+                if joinLife(d) { unsaved.insert(d.id) }
             }
             acknowledge(m["done"], theirs: theirs, except: unsaved)
             if let newer = m["newer"] { apply(newer) }
@@ -286,6 +291,7 @@ public final class SyncEngine {
         for raw in m["docs"]?.array ?? [] {
             guard let d = Doc.from(raw) else { continue }
             if library.isConflict(d) { keepBoth(d); continue }
+            if joinLife(d) { continue }
             guard !library.isPending(.docs, d.id) else { continue }
             received.insert("docs:" + d.id)
             if (try? library.merge(d)) == true { changed = true }
@@ -303,6 +309,12 @@ public final class SyncEngine {
         if theirsWon == true { received.insert("docs:" + d.id) }
         onLibraryChange?()
         return theirsWon != nil
+    }
+
+    private func joinLife(_ d: Doc) -> Bool {
+        guard (try? library.joinLife(d)) == true else { return false }
+        onLibraryChange?()
+        return true
     }
 
     /// Files that pages need and that are not here: remembered, and asked for if the server can be reached.

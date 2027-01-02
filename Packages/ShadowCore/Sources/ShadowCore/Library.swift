@@ -383,6 +383,25 @@ public final class Library: @unchecked Sendable {
         return it
     }
 
+    // MARK: a day or a month of the Life bag changed on two devices
+
+    /// Both sides' additions are kept in one record, which is then sent. Returns false when there is nothing to put
+    /// together: it is no such record, or not changed on both sides.
+    public func joinLife(_ incoming: Doc) throws -> Bool {
+        let id = incoming.id
+        guard LifeJoin.joins(id), pendingDocs.contains(id), let base = baseDocs[id], incoming.dev != device, incoming.updatedAt != base,
+              let mine = doc(id), !mine.sameContent(as: incoming) else { return false }
+        let newer = isNewer(updatedAt: incoming.updatedAt, dev: incoming.dev, than: mine.updatedAt, dev: mine.dev)
+        var both = newer ? LifeJoin.join(incoming, with: mine) : LifeJoin.join(mine, with: incoming)
+        both.touch(device: device)
+        both.raw["updatedAt"] = .number(max(both.updatedAt, max(mine.updatedAt, incoming.updatedAt) + 1))
+        try take(both)
+        // the same copy arriving again is no new conflict
+        baseDocs[id] = incoming.updatedAt
+        persist()
+        return true
+    }
+
     public func storeIncomingFile(_ meta: FileMeta, bytes: Data) throws {
         try store.saveFile(meta, bytes: bytes)
         if wantedFiles.remove(meta.id) != nil { persist() }
