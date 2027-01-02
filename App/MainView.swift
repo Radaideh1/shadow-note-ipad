@@ -13,6 +13,8 @@ struct MainView: View {
     @AppStorage("ui.tab") private var tab = "draw"
     @AppStorage("ui.nav") private var navRaw = NavState.all.rawValue
     @AppStorage("ui.bag") private var bagId = ""
+    @AppStorage("ui.lifeBook") private var lifeBookRaw = LifeBook.dashboard.rawValue
+    @State private var life = LifeStore()
     /// the page open on the right in split view ("" = no split)
     @AppStorage("ui.side") private var sidePageId = ""
     /// how much of the width the right page takes
@@ -112,8 +114,9 @@ struct MainView: View {
         .onChange(of: bookId) { _, id in if !id.isEmpty { UserDefaults.standard.set(id, forKey: "ui.bookFor." + currentBag) } }
         .onChange(of: pageId, initial: true) { _, id in rememberPage(id) }
         .onChange(of: model.revision) { _, _ in if model.item(bookId) == nil || model.item(bookId)?.deleted == true { chooseStart() } }
+        .onChange(of: model.revision) { _, _ in if isLife { life.reload() } }
         .onChange(of: phase) { _, p in
-            if p == .active { model.wake() }
+            if p == .active { model.wake(); if isLife { life.reload() } }
             // pages are saved as the app leaves the screen: send them before iOS pauses the app
             if p == .background { DispatchQueue.main.async { model.pushBeforeSleep() } }
         }
@@ -193,6 +196,7 @@ struct MainView: View {
 
     /// The chosen bag: the one picked, else the one holding the open book, else the first.
     private var currentBag: String {
+        if isLife { return LifeBook.bagId }
         if let b = model.item(bagId), b.type == .bag, !b.deleted { return bagId }
         var id: String? = bookId
         while let i = model.item(id) { if i.type == .bag { return i.id }; id = i.parentId }
@@ -213,8 +217,20 @@ struct MainView: View {
         return nil
     }
 
+    private var isLife: Bool { bagId == LifeBook.bagId }
+    private var lifeBook: LifeBook { LifeBook(rawValue: lifeBookRaw) ?? .dashboard }
+
+    private func openLife(_ book: LifeBook) { lifeBookRaw = book.rawValue }
+
     /// Picking a bag shows its books; the book you had open in it last comes back.
     private func selectBag(_ id: String) {
+        if id == LifeBook.bagId {
+            guard ui.drag.held == nil else { return }
+            editor.saveOpenPages()
+            life.load(model)
+            bagId = id
+            return
+        }
         bagId = id
         if isInside(bookId, id) { openPage(of: bookId); return }
         let last = UserDefaults.standard.string(forKey: "ui.bookFor." + id) ?? ""
@@ -272,12 +288,22 @@ struct MainView: View {
                     .fontDesign(Skin.now?.washi == true ? .serif : nil)
                     .background(PaneBack(color: Theme.pane, side: true))
                 Divider().overlay(Theme.line)
-                BooksColumn(bagId: currentBag, bookId: bookId, open: openBook)
+                if !isLife {
+                    BooksColumn(bagId: currentBag, bookId: bookId, open: openBook)
+                        .frame(width: 258)
+                        .fontDesign(Skin.now?.washi == true ? .serif : nil)
+                        .background(PaneBack(color: Theme.pane2, side: true))
+                    Divider().overlay(Theme.line)
+                }
+            }
+            if isLife {
+                LifeBooksColumn(selected: lifeBook,
+                                open: { book in openLife(book); if narrow { setNav(.hidden) } },
+                                back: nav == .pages ? { setNav(.all) } : nil)
                     .frame(width: 258)
                     .fontDesign(Skin.now?.washi == true ? .serif : nil)
                     .background(PaneBack(color: Theme.pane2, side: true))
-                Divider().overlay(Theme.line)
-            }
+            } else {
             SectionsColumn(bookId: bookId, pageId: pageId,
                            open: { id in
                                pageId = id
@@ -291,6 +317,7 @@ struct MainView: View {
                 .frame(width: 276)
                 .fontDesign(Skin.now?.washi == true ? .serif : nil)
                 .background(PaneBack(color: nav == .all ? Theme.rib : Theme.pane2, side: true))
+            }
             Divider().overlay(Theme.line)
         }
     }
@@ -302,15 +329,21 @@ struct MainView: View {
             TopBar(tab: $tab, book: model.item(bookId), nav: nav, canExport: openPage != nil,
                    toggleNav: { setNav(nav == .hidden ? .pages : .hidden) },
                    openAll: { setNav(nav == .all ? .hidden : .all) },
-                   export: { exporting = true })
-            if !editor.reading {
+                   export: { exporting = true },
+                   life: isLife)
+            if !editor.reading && !isLife {
                 Ribbon(tab: tab, pageOpen: openPage != nil, addPage: addPage, addSection: addSection,
                        pickPDF: { into in pdfIntoPage = into; pickingPDF = true },
                        splitOn: sidePage != nil, toggleSplit: toggleSplit)
             }
             Divider().overlay(Theme.line)
             Group {
-                if let page = openPage {
+                if isLife {
+                    LifeView(store: life, book: lifeBook, open: openLife)
+                        // room for the button that brings the panes back
+                        .padding(.leading, nav == .hidden ? 52 : 0)
+                        .onAppear { life.load(model) }
+                } else if let page = openPage {
                     GeometryReader { g in
                         SplitPages(fraction: $splitFraction, total: g.size.width, on: sidePage != nil) {
                             // a new look rebuilds the page (paper and ink colours)
@@ -465,6 +498,7 @@ struct MainView: View {
     }
 
     private func newPDFPages(_ urls: [URL]) {
+        if isLife { bagId = "" }
         if model.item(bookId) == nil { bookId = model.firstBook()?.id ?? "" }
         guard let s = currentSection() else { model.problem = "Make a book first, then add the PDF to it."; return }
         withAnimation { readingPDF = true }
@@ -520,6 +554,8 @@ private struct TopBar: View {
     let toggleNav: () -> Void
     let openAll: () -> Void
     let export: () -> Void
+    /// the Life bag is open: no page tools
+    var life = false
 
     private var tabs: some View {
         HStack(spacing: 2) {
@@ -545,9 +581,10 @@ private struct TopBar: View {
             HStack(spacing: 2) {
                 Button(action: openAll) {
                     HStack(spacing: 9) {
-                        if let book { TintedIcon(icon: .book, color: itemTint(book, head: true), size: 26) }
+                        if life { Image(systemName: "sun.max.fill").font(.system(size: 20)).foregroundStyle(Theme.headAccent) }
+                        else if let book { TintedIcon(icon: .book, color: itemTint(book, head: true), size: 26) }
                         else { Image("Cover").resizable().scaledToFit().frame(width: 26, height: 26) }
-                        Text(book.map { $0.title.isEmpty ? "Untitled book" : $0.title } ?? "SHIORI")
+                        Text(life ? "Life" : book.map { $0.title.isEmpty ? "Untitled book" : $0.title } ?? "SHIORI")
                             .font(.system(size: 16, weight: .medium))
                             .lineLimit(1)
                             .frame(maxWidth: Skin.on ? nil : 220, alignment: .leading)
@@ -560,12 +597,13 @@ private struct TopBar: View {
                 .accessibilityLabel("Books")
                 Spacer(minLength: 6)
                 // framed parts stand side by side: a long book name gets shorter instead of going under the tabs
-                if Skin.on && !editor.reading {
+                if Skin.on && !editor.reading && !life {
                     tabs.fixedSize().layoutPriority(1)
                     Spacer(minLength: 6)
                 }
                 HStack(spacing: Skin.on ? 0 : 2) {
                 SyncDot()
+                if !life {
                 bar("magnifyingglass", "Search") { search() }
                     .keyboardShortcut("f", modifiers: .command)
                     .background { Button("") { search() }.keyboardShortcut("f", modifiers: .control).opacity(0).accessibilityHidden(true) }
@@ -573,6 +611,7 @@ private struct TopBar: View {
                 bar("square.and.arrow.up", "Share") { export() }
                     .disabled(!canExport)
                     .opacity(canExport ? 1 : 0.4)
+                }
                 bar("gearshape", "Settings") { ui.showSettings = true }
                 // -><- shows the sections and pages; ↖↘ hides the panes again
                 bar(nav == .hidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -591,7 +630,7 @@ private struct TopBar: View {
                         .background(Capsule().fill(Theme.accent))
                 }
                 .buttonStyle(.plain)
-            } else if !Skin.on {
+            } else if !Skin.on && !life {
                 tabs
             }
         }

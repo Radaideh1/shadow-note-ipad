@@ -31,6 +31,7 @@ struct BagsColumn: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     let bags = model.children(of: nil)
+                    LifeBagRow(on: bagId == LifeBook.bagId) { ui.drag.tap { select(LifeBook.bagId) } }
                     if bags.isEmpty { Tip("No bags yet. Press + Bag below, or connect to your server in Settings.") }
                     ForEach(bags) { bag in
                         let on = bag.id == bagId
@@ -68,6 +69,29 @@ struct BagsColumn: View {
             .skinPanel(.list)
         }
         .skinGap()
+    }
+}
+
+/// The built-in bag, always first.
+private struct LifeBagRow: View {
+    let on: Bool
+    let select: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sun.max.fill").font(.system(size: 22)).foregroundStyle(Theme.accent).frame(width: 38, height: 38)
+            Text("Life").font(.system(size: 16.5, weight: on ? .semibold : .medium))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(on ? Theme.onSel : Theme.ink)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 58)
+        .background(ChosenRow(on: on, radius: 11))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("lifeBag")
     }
 }
 

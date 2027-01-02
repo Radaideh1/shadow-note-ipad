@@ -40,6 +40,54 @@ final class SmokeTests: XCTestCase {
         return false
     }
 
+    /// The Life bag: a task written in the planner gets a time, is counted, and shows on the dashboard; then back to the notes.
+    func testLifeBag() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch(["-ui.nav", "all", "-ui.lifeBook", "planner"])
+        let life = app.buttons["lifeBag"].firstMatch
+        XCTAssertTrue(life.waitForExistence(timeout: 30))
+        life.tap()
+        let add = app.textFields["add-main"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 20), "the planner opens")
+        add.tap()
+        Self.keyboardReady(app)
+        add.typeText("Homework\n")
+        let options = app.buttons["Options for Homework"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 30), "the task is in the list")
+        options.tap()
+        app.buttons["Plan in…"].firstMatch.tap()
+        let period = app.buttons["Asr"].firstMatch
+        XCTAssertTrue(period.waitForExistence(timeout: 10))
+        period.tap()
+        let save = app.buttons["Save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        Self.shot(app, "life-time")
+        save.tap()
+        XCTAssertTrue(app.staticTexts["No category"].firstMatch.waitForExistence(timeout: 10), "its time is counted")
+        Self.shot(app, "life-planner")
+        app.buttons["Planner settings"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 10))
+        Self.shot(app, "life-settings")
+        app.buttons["Cancel"].firstMatch.tap()
+        sleep(2)
+        // (back to the notes: the chosen bag is remembered, and the other tests start there)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Test bag'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Test page"].firstMatch.waitForExistence(timeout: 15))
+    }
+
+    /// The Life bag's first page: the time, the prayers and today.
+    func testLifeDashboard() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch(["-ui.nav", "all", "-ui.lifeBook", "dashboard"])
+        let life = app.buttons["lifeBag"].firstMatch
+        XCTAssertTrue(life.waitForExistence(timeout: 30))
+        life.tap()
+        XCTAssertTrue(app.staticTexts["Prayer times"].firstMatch.waitForExistence(timeout: 20))
+        Self.shot(app, "life-dashboard")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Test bag'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Test page"].firstMatch.waitForExistence(timeout: 15))
+    }
+
     /// Another bag brings its own page at once, and the page you left comes back with its bag.
     func testBagBringsItsPage() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
