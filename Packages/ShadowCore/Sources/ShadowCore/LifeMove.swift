@@ -10,7 +10,7 @@ public struct LifeMove {
     public private(set) var moved: [String] = []
 
     private static let single = ["life-settings", "life-calendar", "life-habits", "life-goals"]
-    static let journalPrefix = "life-journal-"
+    public static let journalPrefix = "life-journal-"
     public static func isOld(_ id: String) -> Bool {
         single.contains(id) || id.hasPrefix("life-day-") || id.hasPrefix("life-log-") || id.hasPrefix(journalPrefix)
     }
