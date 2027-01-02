@@ -254,7 +254,7 @@ struct LifeCalendarView: View {
     }
 
     private func year(_ events: [String: [LifeEvent]]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12)], spacing: 12) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 12, alignment: .top)], spacing: 12) {
             ForEach(1...12, id: \.self) { m in
                 let month = String(LifeDate.key(Int(date.prefix(4)) ?? 2027, m, 1).prefix(7))
                 Button { date = month + "-01"; modeRaw = Mode.month.rawValue } label: {

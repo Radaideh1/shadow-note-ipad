@@ -91,7 +91,7 @@ final class SmokeTests: XCTestCase {
     /// An event, a habit, a goal and a journal entry are made in their books and show in the planner and the dashboard.
     func testLifeBooks() throws {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = Self.launch(["-ui.nav", "all", "-ui.lifeBook", "calendar"])
+        let app = Self.launch(["-ui.nav", "all"])
         let life = app.buttons["lifeBag"].firstMatch
         XCTAssertTrue(life.waitForExistence(timeout: 30))
         life.tap()
@@ -112,6 +112,8 @@ final class SmokeTests: XCTestCase {
             app.buttons["Save"].firstMatch.tap()
             XCTAssertTrue(app.buttons["Save"].firstMatch.waitForNonExistence(timeout: 15), "the form closes")
         }
+        // (the book is not given at launch: a launch value cannot be changed afterwards)
+        book("Calendar")
         make("New event", "eventTitle", "Exam\n")
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reminder'")).firstMatch.tap()
         let onDay = app.buttons["On the day"].firstMatch
