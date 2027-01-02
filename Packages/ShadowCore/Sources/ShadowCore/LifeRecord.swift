@@ -4,7 +4,7 @@ import Foundation
 // Each is a page record with no page; its fields stand at the top. A record is kept as it was read, and only the
 // fields that are changed are written, so what another version added comes back out as it was.
 
-public protocol LifeRecord: Equatable, Sendable {
+public protocol LifeRecord: Equatable, Sendable, Identifiable where ID == String {
     var raw: [String: JSON] { get set }
     init(raw: [String: JSON])
 }

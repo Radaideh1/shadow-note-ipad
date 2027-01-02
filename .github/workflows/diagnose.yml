@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "screen: only the tests on the screen"
+        description: "screen: only the tests on the screen; core: only the core's"
         default: ""
       tests:
         description: "the tests on the screen (JSON list)"
@@ -27,7 +27,7 @@ jobs:
       - run: swift test --package-path Packages/ShadowCore --filter "TextPictureTests|TextTests|PalmGuardTests|SyncTests|SearchTests|InkShapesTests|LifeTests|LifeBooksTests|LifeMoveTests"
 
   app:
-    if: inputs.only != 'screen'
+    if: inputs.only == ''
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -44,6 +44,7 @@ jobs:
 
   # the tests of tables and formulas on the screen, each on its own machine
   screen:
+    if: inputs.only != 'core'
     strategy:
       fail-fast: false
       matrix:
