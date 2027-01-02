@@ -91,7 +91,7 @@ jobs:
           - testLassoTypeAndPaste testPenSizes testSpaceLook testSearch
           - testLooksA testLooksB testLooksC
           - testTables testFormulas testDragInLists
-          - testLifeBag testLifeDashboard testLifeBooks testBagBringsItsPage
+          - testLifeBag testLifeDashboard testLifeBooks testOldLife testBagBringsItsPage
           - testChurnFindsNothingGone testChurnGivesMemoryBack
     runs-on: macos-15-intel
     timeout-minutes: 100

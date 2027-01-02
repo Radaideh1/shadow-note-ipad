@@ -23,6 +23,7 @@ final class LibraryModel {
     /// is not sent and gives nothing a new date.
     private(set) var closed: Set<String> = []
     @ObservationIgnored private let keepsClosed: Bool
+    @ObservationIgnored let lifeMover = LifeMover()
 
     var serverAddress: String
     var pairingCode: String
@@ -83,8 +84,16 @@ final class LibraryModel {
                 self?.refreshPending()
             }
             engine.onAcknowledged = { [weak self] in self?.refreshPending() }
+            // everything the server has is here: the old Life records can become the shared ones
+            engine.onCaughtUp = { [weak self] in
+                guard let self, !self.lifeMover.caughtUp else { return }
+                self.lifeMover.caughtUp = true
+                self.lifeMover.run(self)
+                self.revision += 1
+            }
             client = SyncClient(engine: engine)
             refreshPending()
+            if !syncOn { lifeMover.run(self) }
             if syncOn { client?.start(address: serverAddress, code: pairingCode) }
             if !uiTest, !lib.state.filesChecked { findMissingFiles(lib) }
         } catch {
@@ -179,6 +188,8 @@ final class LibraryModel {
             _ = try? lib.add(.bag, under: nil, title: "Second bag")
         }
 
+        if ProcessInfo.processInfo.arguments.contains("-uitest-oldlife") { seedOldLife(lib) }
+
         // a 40-page PDF with big page numbers and busy content, like lecture slides
         let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { ctx in
             for n in 1...40 {
@@ -198,6 +209,26 @@ final class LibraryModel {
                 lib.addSavedFile(id)
                 _ = try? lib.addPDFPage(under: sec.id, name: "Test PDF", fileId: id, pages: info.pages)
             }
+        }
+    }
+
+    /// Life records as the first version kept them.
+    private static func seedOldLife(_ lib: Library) {
+        let today = LifeDates.wall, month = LifeDate.month(today), photo = Library.newFileId()
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 600)).jpegData(withCompressionQuality: 0.8) { c in
+            UIColor.systemTeal.setFill(); c.fill(CGRect(x: 0, y: 0, width: 900, height: 600))
+            UIColor.systemYellow.setFill(); c.cgContext.fillEllipse(in: CGRect(x: 320, y: 170, width: 260, height: 260))
+        }
+        if (try? lib.store.saveFile(FileMeta(id: photo, name: "Journal photo.jpg", type: "image/jpeg", size: picture.count), bytes: picture)) != nil { lib.addSavedFile(photo) }
+        let old = [
+            "life-habits": #"{"habits":[{"id":"h1","name":"Old habit","notes":"","repeats":"daily","weekdays":[],"every":3,"target":1,"unit":"times","start":"2026-12-01","pauses":[]}]}"#,
+            "life-log-" + month: #"{"month":"\#(month)","counts":{"h1":{"\#(today)":1}}}"#,
+            "life-day-" + today: #"{"date":"\#(today)","tasks":[{"id":"a","title":"Old task","list":"main","done":false,"subtasks":[],"state":"open"}],"blocks":[{"id":"b","task":"a","period":2,"minutes":45}]}"#,
+            "life-journal-" + today: #"{"date":"\#(today)","title":"Old day","text":"one\nيوم جميل","photos":["\#(photo)"]}"#,
+        ]
+        for (id, text) in old {
+            guard let life = try? JSON.parse(Data(text.utf8)) else { continue }
+            try? lib.saveLocal(Doc(raw: ["id": .string(id), "life": life], strokes: []))
         }
     }
 
@@ -392,7 +423,9 @@ final class LibraryModel {
 
     func children(of parentId: String?) -> [Item] {
         _ = revision
-        return library?.children(of: parentId) ?? []
+        let all = library?.children(of: parentId) ?? []
+        // (the Life bag is built in: its record only holds the journal)
+        return parentId == nil ? all.filter { $0.id != LifeJournal.bag } : all
     }
 
     func item(_ id: String?) -> Item? {
@@ -415,7 +448,7 @@ final class LibraryModel {
         _ = revision
         guard let library, let t = item.type else { return [] }
         return library.items.values
-            .filter { !$0.deleted && Self.childTypes(of: $0.type).contains(t) && !library.isInside($0.id, item.id) }
+            .filter { !$0.deleted && Self.childTypes(of: $0.type).contains(t) && !library.isInside($0.id, item.id) && !library.isInside($0.id, LifeJournal.bag) }
             .sorted { path(of: $0.id).localizedStandardCompare(path(of: $1.id)) == .orderedAscending }
     }
 
@@ -454,7 +487,8 @@ final class LibraryModel {
         return walk(nil)
     }
 
-    func rename(_ id: String, to title: String) { change(id) { $0.title = title } }
+    // (the Life bag and its journal belong to the app)
+    func rename(_ id: String, to title: String) { if !LifeJournal.isFixed(id) { change(id) { $0.title = title } } }
     func setColor(_ id: String, _ hex: String?) { change(id) { $0.color = hex } }
     func setCollapsed(_ id: String, _ collapsed: Bool) {
         guard isClosed(id) != collapsed else { return }
@@ -462,14 +496,30 @@ final class LibraryModel {
         if keepsClosed { UserDefaults.standard.set(closed.sorted(), forKey: "closed") }
     }
     func isClosed(_ id: String) -> Bool { closed.contains(id) }
-    func delete(_ id: String) { change(id) { $0.deleted = true } }
+    func delete(_ id: String) { if !LifeJournal.isFixed(id) { change(id) { $0.deleted = true } } }
     func restore(_ id: String) { perform { try $0.restore(id) } }
-    func shift(_ id: String, by step: Int) { perform { try $0.shift(id, by: step) } }
+    func shift(_ id: String, by step: Int) {
+        // (the first bag stays behind the built-in one)
+        if step < 0, children(of: nil).first?.id == id { return }
+        perform { try $0.shift(id, by: step) }
+    }
+    /// The journal's page of a day, made if it is not there.
+    func openJournal(_ date: String) -> String? {
+        var id: String?
+        perform { id = try $0.openJournal(date) }
+        return id
+    }
+    /// The journal's days, newest first.
+    func journal() -> [Item] {
+        children(of: LifeJournal.book).flatMap { children(of: $0.id) }
+            .filter { $0.type == .page && LifeJournal.date($0.id) != nil }.sorted { $0.id > $1.id }
+    }
+    func setListPicture(_ page: String, _ picture: String?) { change(page) { $0.raw["thumb"] = picture.map(JSON.string) } }
     /// Where something dragged in the lists would go, and putting it there.
     func drop(_ id: String, over target: String, part: Double) -> TreeDrop? { let c = closed; return library?.drop(id, over: target, part: part) { c.contains($0) } }
     func dropAtEnd(_ id: String, of parentId: String?) -> TreeDrop? { let c = closed; return library?.dropAtEnd(id, of: parentId) { c.contains($0) } }
     func place(_ id: String, _ to: TreeDrop) { let c = closed; perform { try $0.place(id, to) { c.contains($0) } } }
-    func move(_ id: String, into parentId: String?) { perform { try $0.move(id, under: parentId) } }
+    func move(_ id: String, into parentId: String?) { if !LifeJournal.isFixed(id) { perform { try $0.move(id, under: parentId) } }
 
     private func change(_ id: String, _ edit: (inout Item) -> Void) {
         guard let library, var it = library.items[id] else { return }

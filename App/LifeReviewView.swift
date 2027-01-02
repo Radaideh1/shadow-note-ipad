@@ -8,17 +8,41 @@ struct LifeReviewView: View {
     let open: (LifeBook) -> Void
     @State private var moving: LifeCarry.Entry?
     @State private var priority = ""
+    @State private var note = ""
+    /// as last saved or read
+    @State private var kept = ""
+    /// another week than the one that is asked
+    @State private var chosen: String?
+
+    /// the first day of the week shown
+    private var first: String {
+        chosen ?? LifeReview.week(today: LifeDates.today, settings: store.settings) ?? LifeDate.week(of: LifeDates.today, first: store.settings.firstWeekday)[0]
+    }
+
+    /// what was written about the week goes into its record
+    private func keep(_ week: String) {
+        guard note != kept else { return }
+        kept = note
+        store.editWeek(week) { $0.note = note }
+    }
+
+    private func go(_ weeks: Int) { let next = LifeDate.add(7 * weeks, to: first); keep(first); chosen = next }
 
     var body: some View {
-        let today = LifeDates.today, s = store.settings
-        let week = LifeReview.week(today: today, settings: s)
-        let r = LifeReview(days: week, records: Array(store.records.values), settings: s, calendar: store.calendar, goals: store.goals, today: today)
+        let today = LifeDates.today, s = store.settings, first = self.first
+        let r = LifeReview(week: first, records: Array(store.records.values), calendar: store.calendar, goals: store.goals, today: today, items: { store.items($0) })
+        let week = r.days
         // today's tasks are still being done: only the days before are looked back on as left
         let left = r.open.filter { $0.date < today }
         ScrollView {
             VStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Weekly Review").font(.system(size: 22, weight: .semibold))
+                    HStack {
+                        Text("Weekly Review").font(.system(size: 22, weight: .semibold))
+                        Spacer(minLength: 0)
+                        LifeIconButton("chevron.left", "Week before") { go(-1) }
+                        LifeIconButton("chevron.right", "Week after") { go(1) }.disabled(week[6] >= today).opacity(week[6] >= today ? 0.3 : 1)
+                    }
                     Text(LifeDates.title(week[0]) + " – " + LifeDates.title(week[6])).font(.system(size: 14)).foregroundStyle(Theme.mute)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -35,9 +59,14 @@ struct LifeReviewView: View {
                         ForEach(r.carried, id: \.task.id) { Label($0.task.title, systemImage: "arrow.right").font(.system(size: 14)) }
                     }
                 }
-                habits(week, today)
+                if !r.dropped.isEmpty {
+                    LifeCard(title: "Taken off", note: "\(r.dropped.count)") {
+                        ForEach(r.dropped, id: \.task.id) { Label($0.task.title, systemImage: "minus.circle").font(.system(size: 14)) }
+                    }
+                }
+                habits(week)
                 LifeCard(title: "Planned time", note: LifeDates.span(r.minutes.values.reduce(0, +))) {
-                    CategoryTotals(totals: r.minutes.map { (id: $0.key, minutes: $0.value) }.sorted { ($0.minutes, $1.id) > ($1.minutes, $0.id) }, settings: s)
+                    CategoryTotals(totals: LifePlan.sorted(r.minutes), settings: s)
                 }
                 LifeCard(title: "Goals", note: r.milestones.isEmpty ? "" : "\(r.milestones.count) milestones reached") {
                     ForEach(r.milestones, id: \.self) { Label($0, systemImage: "flag.checkered").font(.system(size: 14)) }
@@ -51,10 +80,14 @@ struct LifeReviewView: View {
                     ForEach(r.events) { Label("\($0.title) · \(LifeDates.title($0.date))", systemImage: $0.status == .done ? "checkmark.circle.fill" : "calendar").font(.system(size: 14)) }
                 }
                 next(r, today)
-                if s.reviewed == week[0] {
+                LifeCard(title: "Notes of the week") {
+                    TextField("How was it? What did you learn?", text: $note, axis: .vertical).lineLimit(3...12).font(.system(size: 15))
+                        .accessibilityIdentifier("weekNote")
+                }
+                if store.weeks[first]?.done == true {
                     Label("Reviewed", systemImage: "checkmark.seal").font(.system(size: 14)).foregroundStyle(Theme.mute)
                 } else {
-                    Button { var x = s; x.reviewed = week[0]; store.save(x) } label: {
+                    Button { store.editWeek(first) { $0.note = note; $0.finish(today: today) }; kept = note } label: {
                         Text("Finish the review").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.onAccent)
                             .frame(maxWidth: .infinity, minHeight: 46).background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent))
                     }
@@ -65,15 +98,22 @@ struct LifeReviewView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
+        .onChange(of: first, initial: true) { _, w in kept = store.weeks[w]?.note ?? ""; note = kept }
+        // written on another device while nothing was changed here
+        .onChange(of: store.weeks[first]?.note ?? "") { _, n in if note == kept { kept = n; note = n } }
+        // saved when you stop for a moment, and when the page goes away
+        .task(id: note) {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if !Task.isCancelled { keep(first) }
+        }
+        .onDisappear { keep(first) }
         .sheet(item: $moving) { e in DaySheet(title: "Move to a day", date: LifeDate.add(1, to: today)) { store.bring(e.task.id, from: e.date, to: $0) } }
     }
 
     private func empty(_ s: String) -> some View { Text(s).font(.system(size: 14)).foregroundStyle(Theme.mute) }
 
-    private func habits(_ week: [String], _ today: String) -> some View {
-        let all = store.habits.map { h in
-            (habit: h, stats: LifeHabitStats.of(h, counts: store.counts[h.id] ?? [:], days: week, today: today, firstWeekday: store.settings.firstWeekday))
-        }.filter { $0.stats.expected > 0 }
+    private func habits(_ week: [String]) -> some View {
+        let all = store.habits.map { (habit: $0, stats: store.stats($0, week)) }.filter { $0.stats.expected > 0 }
         return LifeCard(title: "Habits") {
             if all.isEmpty { empty("Nothing was asked of you this week.") }
             ForEach(all, id: \.habit.id) { row in
@@ -93,7 +133,7 @@ struct LifeReviewView: View {
         return LifeCard(title: "Next week") {
             ForEach(r.upcoming) { Label("\($0.title) · \(LifeDates.title($0.date))", systemImage: "calendar").font(.system(size: 14)) }
             Text("What matters most? It goes to the main tasks of \(LifeDates.title(day)).").font(.system(size: 13)).foregroundStyle(Theme.mute)
-            ForEach(store.records[day]?.open(.main) ?? []) { Label($0.title, systemImage: "star").font(.system(size: 14)) }
+            ForEach(store.records[day]?.tasks.filter { $0.shown && $0.list == .main } ?? []) { Label($0.title, systemImage: "star").font(.system(size: 14)) }
             HStack {
                 TextField("Add a priority…", text: $priority).onSubmit { add(day) }
                 Button { add(day) } label: { Image(systemName: "plus.circle.fill").font(.system(size: 22)) }
@@ -132,7 +172,7 @@ struct LeftTask: View {
                 Button("Move to tomorrow") { move(LifeDate.add(1, to: today)) }
                 Button("Move to next week") { move(LifeDate.add(7, to: today)) }
                 Button("Choose a day…") { choose(entry) }
-                Button(role: .destructive) { store.drop(entry.task.id, from: entry.date) } label: { Label("Delete", systemImage: "trash") }
+                Button(role: .destructive) { store.remove(entry.task.id, from: entry.date) } label: { Label("Delete", systemImage: "trash") }
             } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Theme.mute).frame(width: 36, height: 36).contentShape(Rectangle())
             }
@@ -162,26 +202,33 @@ struct GoalLine: View {
 
 /// The dashboard's parts, in the order they start with.
 enum LifeWidget: String, CaseIterable, Identifiable {
-    case prayers, weather, tasks, events, habits, planned, goals, journal
+    case now, weather, tasks, habits, plan, upcoming, goals, journal, review
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .prayers: return "Prayer times"
+        case .now: return "Prayer times"
         case .weather: return "Weather"
         case .tasks: return "Today's main tasks"
-        case .events: return "Events and reminders"
+        case .upcoming: return "Events and reminders"
         case .habits: return "Today's habits"
-        case .planned: return "Planned time"
+        case .plan: return "Planned time"
         case .goals: return "Active goals"
         case .journal: return "Journal"
+        case .review: return "Weekly review, when it is time"
         }
     }
-    static func shown(_ s: LifeSettings) -> [LifeWidget] { s.widgets.map { $0.compactMap(LifeWidget.init(rawValue:)) } ?? allCases }
+    static func shown(_ s: LifeSettings) -> [LifeWidget] {
+        var out: [LifeWidget] = []
+        for w in s.dash.compactMap(LifeWidget.init(rawValue:)) where !out.contains(w) { out.append(w) }
+        return out
+    }
 }
 
 struct LifeDashboard: View {
     let store: LifeStore
     let open: (LifeBook) -> Void
+    let openDay: (String) -> Void
+    @Environment(LibraryModel.self) private var model
     @State private var event: LifeEvent?
 
     var body: some View {
@@ -189,21 +236,22 @@ struct LifeDashboard: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     top(context.date)
-                    if LifeReview.isDue(today: LifeDates.today, settings: store.settings) {
-                        LifeCard(title: "Your weekly review is ready") {
-                            Button("Open Weekly Review") { open(.review) }.font(.system(size: 14, weight: .semibold))
-                        }
-                    }
                     ForEach(LifeWidget.shown(store.settings)) { w in
                         switch w {
-                        case .prayers: prayers(context.date)
-                        case .weather: if store.settings.weatherOff != true { LifeCard(title: w.title, note: store.settings.city) { WeatherStrip(settings: store.settings) } }
+                        case .now: prayers(context.date)
+                        case .weather: if store.settings.weather { LifeCard(title: w.title, note: store.settings.city) { WeatherStrip(settings: store.settings) } }
                         case .tasks: tasks
-                        case .events: events
+                        case .upcoming: events
                         case .habits: LifeCard(title: w.title) { HabitsToday(store: store, date: LifeDates.today) }
-                        case .planned: planned
+                        case .plan: planned
                         case .goals: goals
                         case .journal: journal
+                        case .review:
+                            if store.reviewDue != nil {
+                                LifeCard(title: "Your weekly review is ready") {
+                                    Button("Open Weekly Review") { open(.review) }.font(.system(size: 14, weight: .semibold))
+                                }
+                            }
                         }
                     }
                 }
@@ -212,7 +260,7 @@ struct LifeDashboard: View {
                 .frame(maxWidth: .infinity)
             }
             // a new day while the app was open
-            .onChange(of: LifeDates.key(context.date)) { _, _ in store.reload() }
+            .onChange(of: LifeDates.today) { _, _ in store.reload() }
             .onChange(of: context.date) { _, _ in LifeWeather.shared.refresh(store.settings) }
         }
         .sheet(item: $event) { e in EventSheet(store: store, event: e, isNew: false) }
@@ -236,9 +284,7 @@ struct LifeDashboard: View {
     }
 
     private func prayers(_ now: Date) -> some View {
-        let times = LifeDates.prayers(LifeDates.today, store.settings)
-        let parts = Calendar.current.dateComponents([.hour, .minute], from: now)
-        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        let times = LifeDates.prayers(LifeDates.key(now), store.settings), minute = LifeDates.minute(now)
         let next = times.firstIndex { $0 > minute }
         return LifeCard(title: "Prayer times", note: store.settings.city) {
             HStack(spacing: 4) {
@@ -255,7 +301,7 @@ struct LifeDashboard: View {
     }
 
     private var tasks: some View {
-        let list = store.today.open(.main), carried = store.carried.count
+        let list = store.items(store.today).filter { $0.habit == nil && $0.list == .main }, carried = store.carried.count
         return LifeCard(title: "Today's main tasks", note: carried == 0 ? "" : "\(carried) carried over") {
             if list.isEmpty { Text("Nothing yet.").font(.system(size: 14)).foregroundStyle(Theme.mute) }
             ForEach(list) { t in
@@ -279,7 +325,7 @@ struct LifeDashboard: View {
     }
 
     private var planned: some View {
-        let plan = store.plan(of: store.today)
+        let plan = store.plan(store.today, store.items(store.today))
         return LifeCard(title: "Planned today", note: "\(LifeDates.span(plan.planned)) of \(LifeDates.span(plan.length))") {
             CategoryTotals(totals: plan.byCategory, settings: store.settings)
         }
@@ -295,10 +341,10 @@ struct LifeDashboard: View {
     }
 
     private var journal: some View {
-        let e = store.entry(LifeDates.today)
+        let today = LifeDates.today, there = model.item(LifeJournal.page(today)).map { !$0.deleted } ?? false
         return LifeCard(title: "Journal") {
-            Text(e.isEmpty ? "Nothing written today." : e.title.isEmpty ? e.text : e.title).font(.system(size: 14)).foregroundStyle(Theme.mute).lineLimit(2)
-            Button(e.isEmpty ? "Write about today" : "Open today's entry") { open(.memories) }.font(.system(size: 14, weight: .semibold))
+            if !there { Text("No page for today yet.").font(.system(size: 14)).foregroundStyle(Theme.mute) }
+            Button(there ? "Open today's entry" : "Write about today") { openDay(today) }.font(.system(size: 14, weight: .semibold))
         }
     }
 }

@@ -95,8 +95,14 @@ final class SmokeTests: XCTestCase {
         let life = app.buttons["lifeBag"].firstMatch
         XCTAssertTrue(life.waitForExistence(timeout: 30))
         life.tap()
+        func panes() {
+            // (a day of the journal takes the whole screen)
+            let show = app.buttons["Show bags, books and pages"].firstMatch
+            if show.exists { show.tap(); sleep(1) }
+        }
         func book(_ name: String) {
             let b = app.buttons[name].firstMatch
+            if !b.exists { panes() }
             XCTAssertTrue(b.waitForExistence(timeout: 15), name)
             b.tap()
         }
@@ -144,20 +150,53 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Done: Walk"].firstMatch.waitForExistence(timeout: 15), "the habit is there, done")
         Self.shot(app, "life-day-joined")
         book("Memories & Journal")
-        let text = app.descendants(matching: .any)["journalText"].firstMatch
-        XCTAssertTrue(text.waitForExistence(timeout: 15))
-        text.tap()
-        Self.keyboardReady(app)
-        text.typeText("A good day")
-        sleep(3)
+        let write = app.buttons["journalToday"].firstMatch
+        XCTAssertTrue(write.waitForExistence(timeout: 15))
+        write.tap()
+        XCTAssertTrue(app.otherElements["pageCanvas"].waitForExistence(timeout: 20), "a day is an ordinary page")
+        XCTAssertTrue(app.buttons["Insert"].firstMatch.exists, "with the page tools")
+        sleep(2)
         Self.shot(app, "life-journal")
+        app.buttons["All days"].firstMatch.tap()
+        XCTAssertTrue(write.waitForExistence(timeout: 15))
+        Self.shot(app, "life-journal-list")
         book("Dashboard")
         XCTAssertTrue(app.buttons["Open today's entry"].firstMatch.waitForExistence(timeout: 15), "the entry was saved")
         Self.shot(app, "life-dashboard-full")
         book("Weekly Review")
         XCTAssertTrue(app.staticTexts["Still open"].firstMatch.waitForExistence(timeout: 15))
         Self.shot(app, "life-review")
+        let bags = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Test bag'")).firstMatch
+        if !bags.exists { panes() }
+        XCTAssertFalse(app.buttons.matching(identifier: "lifeBag").count > 1, "one Life bag")
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Test bag'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Test page"].firstMatch.waitForExistence(timeout: 15))
+    }
+
+    /// Records of the first version are turned over when the app starts: planner, habits and the journal with its photo.
+    func testOldLife() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch(["-uitest-oldlife", "-ui.nav", "all"])
+        let life = app.buttons["lifeBag"].firstMatch
+        XCTAssertTrue(life.waitForExistence(timeout: 30))
+        life.tap()
+        app.buttons["Daily Planner"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Options for Old task"].firstMatch.waitForExistence(timeout: 20), "the task is there")
+        XCTAssertTrue(app.buttons["Done: Old habit"].firstMatch.waitForExistence(timeout: 10), "the habit is done today")
+        Self.shot(app, "old-planner")
+        app.buttons["Memories & Journal"].firstMatch.tap()
+        let write = app.buttons["journalToday"].firstMatch
+        XCTAssertTrue(write.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Old day'")).firstMatch.waitForExistence(timeout: 20), "its words are in the list")
+        Self.shot(app, "old-journal-list")
+        write.tap()
+        XCTAssertTrue(app.otherElements["pageCanvas"].waitForExistence(timeout: 20))
+        sleep(3)
+        Self.shot(app, "old-journal-page")
+        app.buttons["Show bags, books and pages"].firstMatch.tap()
+        let bag = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Test bag'")).firstMatch
+        XCTAssertTrue(bag.waitForExistence(timeout: 10))
+        bag.tap()
         XCTAssertTrue(app.staticTexts["Test page"].firstMatch.waitForExistence(timeout: 15))
     }
 

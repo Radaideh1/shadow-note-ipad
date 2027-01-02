@@ -15,6 +15,8 @@ struct MainView: View {
     @AppStorage("ui.bag") private var bagId = ""
     @AppStorage("ui.lifeBook") private var lifeBookRaw = LifeBook.dashboard.rawValue
     @State private var life = LifeStore()
+    /// the journal's page open in the Life bag ("" = the list of days)
+    @AppStorage("ui.lifePage") private var lifePageId = ""
     /// the page open on the right in split view ("" = no split)
     @AppStorage("ui.side") private var sidePageId = ""
     /// how much of the width the right page takes
@@ -68,7 +70,7 @@ struct MainView: View {
     private var layout: some View {
         GeometryReader { geo in
             // the panes push the page aside when there is room for both, otherwise they open over it
-            let narrow = isLife ? Self.lifeOverlays(nav, width: geo.size.width) : Self.overlays(nav, width: geo.size.width)
+            let narrow = isLife && openPage == nil ? Self.lifeOverlays(nav, width: geo.size.width) : Self.overlays(nav, width: geo.size.width + (isLife && nav == .all ? 273 : 0)) // (the Life bag has one column less)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
                     if !narrow && nav != .hidden { columns(narrow: false, size: geo.size).transition(.move(edge: .leading)) }
@@ -220,13 +222,43 @@ struct MainView: View {
     private var isLife: Bool { bagId == LifeBook.bagId }
     private var lifeBook: LifeBook { LifeBook(rawValue: lifeBookRaw) ?? .dashboard }
 
-    private func openLife(_ book: LifeBook) { lifeBookRaw = book.rawValue }
+    private func openLife(_ book: LifeBook) {
+        if openPage != nil { editor.saveOpenPages() }
+        editor.reading = false
+        lifeBookRaw = book.rawValue
+        // (the journal's book opens with its list)
+        lifePageId = ""
+    }
+
+    /// The journal's page of a day, in the page editor; made if it is not there.
+    private func openDay(_ date: String) {
+        let page = LifeJournal.page(date)
+        if model.item(page).map({ $0.deleted }) ?? true {
+            guard !life.readOnly else {
+                editor.notice = "Your Life records are being fetched. New days can be written once the server was reached."
+                return
+            }
+            guard model.openJournal(date) != nil else { return }
+        }
+        showDay(page)
+    }
+
+    private func showDay(_ page: String) {
+        editor.saveOpenPages()
+        life.load(model)
+        bagId = LifeBook.bagId
+        lifeBookRaw = LifeBook.memories.rawValue
+        lifePageId = page
+        // (a page needs more room than the other books)
+        if nav == .all { setNav(.hidden) }
+    }
 
     /// Picking a bag shows its books; the book you had open in it last comes back.
     private func selectBag(_ id: String) {
         if id == LifeBook.bagId {
             guard ui.drag.held == nil else { return }
             editor.saveOpenPages()
+            editor.reading = false
             life.load(model)
             bagId = id
             return
@@ -339,16 +371,18 @@ struct MainView: View {
                    toggleNav: { setNav(nav == .hidden ? .pages : .hidden) },
                    openAll: { setNav(nav == .all ? .hidden : .all) },
                    export: { exporting = true },
-                   life: isLife)
-            if !editor.reading && !isLife {
+                   life: isLife, tools: !isLife || openPage != nil)
+            if !editor.reading && (!isLife || openPage != nil) {
                 Ribbon(tab: tab, pageOpen: openPage != nil, addPage: addPage, addSection: addSection,
                        pickPDF: { into in pdfIntoPage = into; pickingPDF = true },
                        splitOn: sidePage != nil, toggleSplit: toggleSplit)
             }
             Divider().overlay(Theme.line)
             Group {
-                if isLife {
-                    LifeView(store: life, book: lifeBook, open: openLife)
+                if isLife, let page = openPage {
+                    journalDay(page)
+                } else if isLife {
+                    LifeView(store: life, book: lifeBook, open: openLife, openDay: openDay)
                         // room for the button that brings the panes back
                         .padding(.leading, nav == .hidden ? 52 : 0)
                         .onAppear { life.load(model) }
@@ -379,7 +413,7 @@ struct MainView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if nav == .hidden {
+                if nav == .hidden && !(isLife && openPage != nil && !editor.reading) {
                     // like OneNote: opens bags, books, sections and pages
                     Button { setNav(.all) } label: {
                         Image(systemName: "chevron.left")
@@ -398,9 +432,22 @@ struct MainView: View {
         }
     }
 
+    /// A day of the journal: an ordinary page under a bar with the days.
+    private func journalDay(_ page: Item) -> some View {
+        VStack(spacing: 0) {
+            if !editor.reading {
+                JournalBar(date: LifeJournal.date(page.id) ?? LifeDates.today, showPanes: nav == .hidden ? { setNav(.all) } : nil,
+                           list: { openLife(.memories) }, open: openDay)
+                Divider().overlay(Theme.line)
+            }
+            PageScreen(page: page).id(page.id + ThemeStore.shared.mode.rawValue)
+        }
+        .onAppear { life.load(model) }
+    }
+
     /// The page open on the right (not the same as the left one).
     private var sidePage: Item? {
-        guard let p = model.item(sidePageId), p.type == .page, !p.deleted, p.id != pageId else { return nil }
+        guard !isLife, let p = model.item(sidePageId), p.type == .page, !p.deleted, p.id != pageId else { return nil }
         return p
     }
 
@@ -410,6 +457,7 @@ struct MainView: View {
 
     /// Split view on or off. On: the next page of the section (or the one before), else choose one.
     private func toggleSplit() {
+        if isLife { editor.notice = "Two pages side by side are for your notes. The journal shows one day."; return }
         if sidePage != nil { withAnimation(.snappy) { sidePageId = "" }; return }
         guard let page = openPage else { return }
         let siblings = model.children(of: page.parentId).filter { $0.type == .page }
@@ -422,7 +470,7 @@ struct MainView: View {
     }
 
     private func openOnRight(_ id: String) {
-        guard id != pageId else { return }
+        guard !isLife, id != pageId else { return }
         if openPage == nil { pageId = id; return }
         // make room: the bags and books step aside, sections and pages can stay
         if nav == .all { setNav(.pages) }
@@ -449,6 +497,7 @@ struct MainView: View {
             if it.type == .bag { bag = it.id }
             cur = it.parentId
         }
+        if bag == LifeJournal.bag { showDay(id); return }
         if let bag { bagId = bag }
         if let book { bookId = book }
         pageId = id
@@ -475,6 +524,12 @@ struct MainView: View {
     }
 
     private func showBook(of id: String) {
+        if isInside(id, LifeJournal.bag) {
+            selectBag(LifeBook.bagId)
+            openLife(.memories)
+            if nav == .hidden { setNav(.pages) }
+            return
+        }
         var cur: String? = id
         while let c = cur, let it = model.item(c) {
             if it.type == .book { bookId = it.id }
@@ -485,7 +540,9 @@ struct MainView: View {
     }
 
     private var openPage: Item? {
-        guard let p = model.item(pageId), p.type == .page, !p.deleted else { return nil }
+        // in the Life bag: a day of the journal
+        if isLife && lifeBook != .memories { return nil }
+        guard let p = model.item(isLife ? lifePageId : pageId), p.type == .page, !p.deleted else { return nil }
         return p
     }
 
@@ -507,7 +564,7 @@ struct MainView: View {
     }
 
     private func newPDFPages(_ urls: [URL]) {
-        if isLife { bagId = "" }
+        if isLife { lifePageId = ""; bagId = "" }
         if model.item(bookId) == nil { bookId = model.firstBook()?.id ?? "" }
         guard let s = currentSection() else { model.problem = "Make a book first, then add the PDF to it."; return }
         withAnimation { readingPDF = true }
@@ -538,12 +595,14 @@ struct MainView: View {
     }
 
     private func addPage() {
+        if isLife { openDay(LifeDates.today); return }
         guard let s = currentSection(), let page = model.add(.page, under: s.id) else { return }
         if model.isClosed(s.id) { model.setCollapsed(s.id, false) }
         pageId = page.id
     }
 
     private func addSection() {
+        if isLife { editor.notice = "The journal makes its years by itself."; return }
         guard model.item(bookId) != nil, let s = model.add(.section, under: bookId) else { return }
         if let page = model.add(.page, under: s.id) { pageId = page.id }
     }
@@ -563,8 +622,9 @@ private struct TopBar: View {
     let toggleNav: () -> Void
     let openAll: () -> Void
     let export: () -> Void
-    /// the Life bag is open: no page tools
     var life = false
+    /// a page is or can be open (in the Life bag only a day of the journal is one)
+    var tools = true
 
     private var tabs: some View {
         HStack(spacing: 2) {
@@ -606,16 +666,16 @@ private struct TopBar: View {
                 .accessibilityLabel("Books")
                 Spacer(minLength: 6)
                 // framed parts stand side by side: a long book name gets shorter instead of going under the tabs
-                if Skin.on && !editor.reading && !life {
+                if Skin.on && !editor.reading && tools {
                     tabs.fixedSize().layoutPriority(1)
                     Spacer(minLength: 6)
                 }
                 HStack(spacing: Skin.on ? 0 : 2) {
                 SyncDot()
-                if !life {
                 bar("magnifyingglass", "Search") { search() }
                     .keyboardShortcut("f", modifiers: .command)
                     .background { Button("") { search() }.keyboardShortcut("f", modifiers: .control).opacity(0).accessibilityHidden(true) }
+                if tools {
                 bar("book", "Reading mode", on: editor.reading) { withAnimation(.snappy) { editor.reading.toggle() } }
                 bar("square.and.arrow.up", "Share") { export() }
                     .disabled(!canExport)
@@ -639,7 +699,7 @@ private struct TopBar: View {
                         .background(Capsule().fill(Theme.accent))
                 }
                 .buttonStyle(.plain)
-            } else if !Skin.on && !life {
+            } else if !Skin.on && tools {
                 tabs
             }
         }

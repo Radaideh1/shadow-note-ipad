@@ -41,12 +41,12 @@ struct LifeGoalsView: View {
                     Menu {
                         Picker("Category", selection: $category) {
                             Text("All categories").tag(String?.none)
-                            ForEach(store.settings.categories) { Text($0.name).tag(String?.some($0.id)) }
+                            ForEach(store.goalNames, id: \.self) { Text($0).tag(String?.some($0)) }
                         }
                     } label: {
-                        Label(store.settings.category(category)?.name ?? "All categories", systemImage: "line.3.horizontal.decrease").font(.system(size: 14))
+                        Label(category ?? "All categories", systemImage: "line.3.horizontal.decrease").font(.system(size: 14))
                     }
-                    LifeIconButton("plus", "New goal") { sheet = .goal(LifeGoal(title: "", category: category, created: LifeDates.today), new: true) }
+                    LifeIconButton("plus", "New goal") { sheet = .goal(LifeGoal(title: "", category: category), new: true) }
                 }
                 Picker("Show", selection: $show) { ForEach(Show.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
             }
@@ -76,7 +76,7 @@ struct LifeGoalsView: View {
 
     /// Goals under the larger ones they belong to; the most important first.
     private func ordered() -> [(goal: LifeGoal, depth: Int)] {
-        let shown = store.goals.goals.filter { show.holds($0.status) && (category == nil || $0.category == category) }
+        let shown = store.goals.goals.filter { show.holds($0.status) && (category == nil || $0.category?.caseInsensitiveCompare(category ?? "") == .orderedSame) }
         let ids = Set(shown.map(\.id))
         var out: [(goal: LifeGoal, depth: Int)] = [], seen: Set<String> = []
         func walk(_ goals: [LifeGoal], _ depth: Int) {
@@ -95,7 +95,7 @@ struct LifeGoalsView: View {
         let open = opened.contains(g.id)
         return LifeCard(title: g.title, note: g.status.rawValue.capitalized) {
             HStack(spacing: 10) {
-                CategoryMark(category: store.settings.category(g.category))
+                CategoryMark(category: store.settings.category(named: g.category))
                 if g.level != .none { Text(g.level == .year ? "Yearly" : "Monthly") }
                 if g.priority != .normal { Label(g.priority == .high ? "High" : "Low", systemImage: g.priority == .high ? "arrow.up" : "arrow.down") }
                 if let t = g.target { Text("by " + LifeDates.date(t).formatted(date: .abbreviated, time: .omitted)) }
@@ -103,21 +103,22 @@ struct LifeGoalsView: View {
             .font(.system(size: 12)).foregroundStyle(Theme.mute).lineLimit(1)
             if let p = g.progress {
                 HStack(spacing: 8) {
-                    LifeBar(part: p, color: store.settings.category(g.category).flatMap { Color(hex: $0.color) } ?? Theme.accent)
-                    Text(g.milestones.isEmpty ? "\(Int((p * 100).rounded()))%" : "\(g.milestones.filter { $0.doneOn != nil }.count) of \(g.milestones.count)")
+                    LifeBar(part: p, color: store.settings.category(named: g.category).flatMap { Color(hex: $0.color) } ?? Theme.accent)
+                    Text(g.milestones.isEmpty ? "\(Int((p * 100).rounded()))%" : "\(g.milestones.filter { $0.done }.count) of \(g.milestones.count)")
                         .font(.system(size: 13).monospacedDigit())
                 }
             }
             if open {
+                if !g.about.isEmpty { Text(g.about).font(.system(size: 14)) }
                 if !g.notes.isEmpty { Text(g.notes).font(.system(size: 14)) }
                 ForEach(g.milestones) { m in
                     HStack(spacing: 4) {
-                        CheckButton(done: m.doneOn != nil, name: m.title) {
+                        CheckButton(done: m.done, name: m.title) {
                             var x = g
-                            if let i = x.milestones.firstIndex(where: { $0.id == m.id }) { x.milestones[i].doneOn = m.doneOn == nil ? LifeDates.today : nil }
+                            if let i = x.milestones.firstIndex(where: { $0.id == m.id }) { x.milestones[i].check(!m.done, today: LifeDates.today) }
                             store.save(x)
                         }
-                        Text(m.title).font(.system(size: 14)).strikethrough(m.doneOn != nil)
+                        Text(m.title).font(.system(size: 14)).strikethrough(m.done)
                     }
                 }
                 linked(g)
@@ -130,9 +131,9 @@ struct LifeGoalsView: View {
                 }
                 Menu("Make…") {
                     Button { sheet = .task(g) } label: { Label("Task or work session", systemImage: "checklist") }
-                    Button { sheet = .habit(LifeHabit(name: g.title, category: g.category, start: LifeDates.today, goal: g.id)) } label: { Label("Habit", systemImage: "repeat") }
-                    Button { sheet = .event(LifeEvent(title: g.title, date: g.target ?? LifeDates.today, category: g.category, goal: g.id), new: true) } label: { Label("Deadline or event", systemImage: "calendar") }
-                    Button { sheet = .goal(LifeGoal(title: "", category: g.category, created: LifeDates.today, level: g.level == .year ? .month : .none, parent: g.id), new: true) } label: { Label("Smaller goal inside it", systemImage: "target") }
+                    Button { sheet = .habit(LifeHabit(name: g.title, category: store.category(of: g) ?? "personal", start: LifeDates.today, goal: g.id)) } label: { Label("Habit", systemImage: "repeat") }
+                    Button { sheet = .event(store.newEvent(g.title, on: g.target ?? LifeDates.today, category: store.category(of: g) ?? "events", goal: g.id), new: true) } label: { Label("Deadline or event", systemImage: "calendar") }
+                    Button { sheet = .goal(LifeGoal(title: "", category: g.category, level: g.level == .year ? .month : .none, parent: g.id), new: true) } label: { Label("Smaller goal inside it", systemImage: "target") }
                 }
             }
             .font(.system(size: 13, weight: .semibold))
@@ -167,11 +168,19 @@ private struct GoalSheet: View {
         }) {
             Section {
                 TextField("Title", text: $goal.title).accessibilityIdentifier("goalTitle")
-                TextField("Description, notes and research", text: $goal.notes, axis: .vertical).lineLimit(3...14)
+                TextField("Description", text: $goal.about, axis: .vertical).lineLimit(1...8)
+                TextField("Notes and research", text: $goal.notes, axis: .vertical).lineLimit(3...14)
             }
             Section {
                 Picker("Status", selection: $goal.status) { ForEach(LifeGoal.Status.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
-                CategoryPicker(categories: store.settings.categories, selection: $goal.category)
+                HStack {
+                    Text("Category")
+                    TextField("None", text: Binding(get: { goal.category ?? "" }, set: { goal.category = $0.isEmpty ? nil : $0 })).multilineTextAlignment(.trailing)
+                    Menu {
+                        ForEach(store.goalNames, id: \.self) { n in Button(n) { goal.category = n } }
+                    } label: { Image(systemName: "chevron.up.chevron.down").frame(width: 30, height: 30) }
+                        .accessibilityLabel("Categories")
+                }
                 Picker("Priority", selection: $goal.priority) {
                     Text("Low").tag(LifeGoal.Priority.low); Text("Normal").tag(LifeGoal.Priority.normal); Text("High").tag(LifeGoal.Priority.high)
                 }
@@ -221,8 +230,8 @@ private struct GoalTaskSheet: View {
     var body: some View {
         LifeForm(title: goal.title, save: {
             let t = title.trimmingCharacters(in: .whitespaces)
-            store.addTask(LifeTask(title: t.isEmpty ? goal.title : t, list: list, category: goal.category, goal: goal.id), on: date,
-                          block: period >= 0 ? (period: period, minutes: minutes) : nil)
+            store.addTask(LifeTask(title: t.isEmpty ? goal.title : t, list: list, category: store.category(of: goal), goal: goal.id), on: date,
+                          alloc: period >= 0 ? LifeAlloc(period: period, minutes: minutes) : nil)
         }) {
             TextField("Task (empty: the goal's name)", text: $title)
             DatePicker("Day", selection: lifeDate($date), displayedComponents: .date)

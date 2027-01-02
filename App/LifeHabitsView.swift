@@ -61,21 +61,17 @@ struct LifeHabitsView: View {
     @ViewBuilder
     private func lastMonth(_ today: String) -> some View {
         let last = LifeDate.addMonths(-1, to: month)
-        if (Int(today.suffix(2)) ?? 9) <= 7, store.counts.values.contains(where: { $0.keys.contains { $0.hasPrefix(last) } }) {
+        if (Int(today.suffix(2)) ?? 9) <= 7, store.log.has(month: last) {
             LifeCard(title: "A new month") {
                 Button("See and export the summary of " + monthTitle(last)) { month = last }.font(.system(size: 14, weight: .semibold))
             }
         }
     }
 
-    private func stats(_ h: LifeHabit, _ days: [String], _ today: String) -> LifeHabitStats {
-        LifeHabitStats.of(h, counts: store.counts[h.id] ?? [:], days: days, today: today, firstWeekday: store.settings.firstWeekday)
-    }
-
     @ViewBuilder
     private func summary(_ today: String) -> some View {
         let days = LifeDate.days(ofMonth: month)
-        let all = store.habits.map { (habit: $0, stats: stats($0, days, today)) }.filter { $0.stats.expected > 0 }
+        let all = store.habits(in: month).map { (habit: $0, stats: store.stats($0, days)) }.filter { $0.stats.expected > 0 }
         if !all.isEmpty {
             let done = all.reduce(0) { $0 + $1.stats.done }, expected = all.reduce(0) { $0 + $1.stats.expected }
             LifeCard(title: "This month's progress", note: "\(done) of \(expected)") {
@@ -94,9 +90,9 @@ struct LifeHabitsView: View {
     private func card(_ h: LifeHabit, _ today: String) -> some View {
         let days = LifeDate.days(ofMonth: month)
         let first = store.settings.firstWeekday
-        let s = stats(h, days, today)
-        let streak = LifeHabitStats.streaks(h, counts: store.counts[h.id] ?? [:], from: LifeDate.addMonths(-12, to: LifeDate.month(today)) + "-01", today: today, firstWeekday: first)
-        let week = stats(h, LifeDate.week(of: today, first: first), today)
+        let s = store.stats(h, days)
+        let streak = LifeHabitStats.streaks(h, log: store.log, today: today, firstWeekday: first)
+        let week = store.stats(h, LifeDate.week(of: today, first: first))
         let unit = h.repeats == .perWeek ? "weeks" : "days"
         return LifeCard(title: h.name, note: h.paused ? "Paused" : scheduleText(h)) {
             if let c = store.settings.category(h.category) { CategoryMark(category: c) }
@@ -106,7 +102,7 @@ struct LifeHabitsView: View {
                 .font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.mute)
             HStack(spacing: 16) {
                 Button("Edit") { isNew = false; editing = h }
-                Button(h.paused ? "Go on" : "Pause") { var x = h; x.setPaused(!h.paused, today: today); store.save(x) }
+                Button(h.paused ? "Go on" : "Pause") { var x = h; x.paused.toggle(); store.save(x) }
             }
             .font(.system(size: 13, weight: .semibold))
         }
@@ -117,8 +113,8 @@ struct LifeHabitsView: View {
         let color = Color(hex: h.color) ?? Theme.accent
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 34), spacing: 4)], spacing: 4) {
             ForEach(days, id: \.self) { d in
-                let done = store.isDone(h, on: d), asked = h.scheduled(on: d)
-                Button { store.setCount(h, on: d, done ? 0 : max(1, h.target)) } label: {
+                let done = store.log.isDone(h.id, on: d), asked = h.isDue(on: d, log: store.log, firstWeekday: store.settings.firstWeekday)
+                Button { store.setAmount(h, on: d, done ? 0 : max(1, h.target)) } label: {
                     Text("\(Int(d.suffix(2)) ?? 0)").font(.system(size: 12, weight: d == today ? .bold : .regular).monospacedDigit())
                         .frame(width: 32, height: 32)
                         .foregroundStyle(done ? (Theme.isLight(color) ? Color.black : .white) : asked ? Theme.ink : Theme.mute)
@@ -177,16 +173,16 @@ struct HabitRow: View {
     let habit: LifeHabit
     let date: String
     var body: some View {
-        let n = store.count(habit, on: date), step = habit.unit == .minutes ? 5 : 1
+        let n = store.log.amount(habit, on: date), done = store.log.isDone(habit.id, on: date), step = habit.unit == .minutes ? 5 : 1
         HStack(spacing: 6) {
-            CheckButton(done: store.isDone(habit, on: date), name: habit.name) {
-                store.setCount(habit, on: date, store.isDone(habit, on: date) ? 0 : max(1, habit.target))
+            CheckButton(done: done, name: habit.name) {
+                store.setAmount(habit, on: date, done ? 0 : max(1, habit.target))
             }
             Text(habit.name).font(.system(size: 15))
             Spacer(minLength: 0)
             if habit.target > 1 {
-                Text("\(n) / \(habit.target)\(habit.unit == .minutes ? " min" : "")").font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.mute)
-                Stepper("Done for \(habit.name)", value: Binding(get: { n }, set: { store.setCount(habit, on: date, $0) }), in: 0...2000, step: step).labelsHidden()
+                Text("\(n) / \(habit.target)\(habit.unit == .minutes ? " min" : habit.unit == .pages ? " pages" : "")").font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.mute)
+                Stepper("Done for \(habit.name)", value: Binding(get: { n }, set: { store.setAmount(habit, on: date, $0) }), in: 0...2000, step: step).labelsHidden()
             }
         }
     }
@@ -252,9 +248,10 @@ struct HabitSheet: View {
                 Picker("Counted in", selection: $habit.unit) {
                     Text("Times").tag(LifeHabit.Unit.times)
                     Text("Minutes").tag(LifeHabit.Unit.minutes)
+                    Text("Pages").tag(LifeHabit.Unit.pages)
                 }
-                Stepper(habit.unit == .minutes ? "\(habit.target) min" : habit.target == 1 ? "Once" : "\(habit.target) times",
-                        value: $habit.target, in: 1...600, step: 1)
+                Stepper(habit.target == 0 ? "Just done or not" : habit.unit == .minutes ? "\(habit.target) min" : habit.unit == .pages ? "\(habit.target) pages" : habit.target == 1 ? "Once" : "\(habit.target) times",
+                        value: $habit.target, in: 0...600, step: 1)
                 if habit.unit == .minutes {
                     HStack { ForEach([10, 20, 30, 45, 60], id: \.self) { m in Pill("\(m) min") { habit.target = m } } }
                 }
@@ -279,11 +276,8 @@ struct HabitExport: Identifiable {
 
     @MainActor
     static func make(month: String, store: LifeStore) -> HabitExport? {
-        let days = LifeDate.days(ofMonth: month), today = LifeDates.today
-        let rows = store.habits.map { h in
-            (habit: h, counts: store.counts[h.id] ?? [:],
-             stats: LifeHabitStats.of(h, counts: store.counts[h.id] ?? [:], days: days, today: today, firstWeekday: store.settings.firstWeekday))
-        }
+        let days = LifeDate.days(ofMonth: month), log = store.log
+        let rows = store.habits(in: month).map { (habit: $0, stats: store.stats($0, days)) }
         func cell(_ s: String) -> String {
             // (a name that starts like a formula must stay a name in a spreadsheet)
             let t = s.first.map { "=+-@".contains($0) } == true ? "'" + s : s
@@ -292,7 +286,7 @@ struct HabitExport: Identifiable {
         var csv = (["Habit", "Schedule", "Done", "Expected", "Percent"] + days).map(cell).joined(separator: ",") + "\r\n"
         for r in rows {
             let percent = r.stats.rate.map { "\(Int(($0 * 100).rounded()))" } ?? ""
-            csv += ([cell(r.habit.name), cell(scheduleText(r.habit)), "\(r.stats.done)", "\(r.stats.expected)", percent] + days.map { r.counts[$0].map(String.init) ?? "" }).joined(separator: ",") + "\r\n"
+            csv += ([cell(r.habit.name), cell(scheduleText(r.habit)), "\(r.stats.done)", "\(r.stats.expected)", percent] + days.map { d in log.amount(r.habit, on: d) > 0 ? "\(log.amount(r.habit, on: d))" : "" }).joined(separator: ",") + "\r\n"
         }
         let page = CGRect(x: 0, y: 0, width: 595, height: 842)
         let pdf = UIGraphicsPDFRenderer(bounds: page).pdfData { ctx in
@@ -316,7 +310,7 @@ struct HabitExport: Identifiable {
                 for (i, d) in days.enumerated() {
                     let box = CGRect(x: 48 + CGFloat(i) * 16, y: y + 38, width: 13, height: 13)
                     let path = UIBezierPath(ovalIn: box)
-                    if (r.counts[d] ?? 0) >= max(1, r.habit.target) { color.setFill(); path.fill() }
+                    if log.isDone(r.habit.id, on: d) { color.setFill(); path.fill() }
                     UIColor.lightGray.setStroke(); path.lineWidth = 0.6; path.stroke()
                     write("\(i + 1)", box.minX + 1, y + 52, 7, width: 14)
                 }

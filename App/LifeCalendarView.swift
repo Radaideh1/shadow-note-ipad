@@ -90,7 +90,7 @@ struct WeatherStrip: View {
     let settings: LifeSettings
     var body: some View {
         if let r = LifeWeather.shared.current(settings) {
-            let days = r.days.filter { $0.date >= LifeDates.today }.prefix(settings.forecastDays ?? 5)
+            let days = r.days.filter { $0.date >= LifeDates.wall }.prefix(settings.weatherDays)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 4) {
                     ForEach(Array(days), id: \.date) { d in
@@ -108,7 +108,7 @@ struct WeatherStrip: View {
                 Text("Open-Meteo.com").font(.system(size: 10)).foregroundStyle(Theme.mute)
             }
         } else {
-            Text(settings.weatherOff == true ? "Weather is off." : "No weather yet. It comes when there is internet.")
+            Text(!settings.weather ? "Weather is off." : "No weather yet. It comes when there is internet.")
                 .font(.system(size: 13)).foregroundStyle(Theme.mute)
         }
     }
@@ -128,7 +128,7 @@ struct LifeCalendarView: View {
 
     var body: some View {
         // every event once by its day: the grids look up, they do not search
-        let events = Dictionary(grouping: store.calendar.events.filter { store.settings.hidePastEvents != true || $0.date >= LifeDates.today }, by: \.date)
+        let events = Dictionary(grouping: store.calendar.events.filter { store.settings.past != .hide || $0.date >= LifeDates.today }, by: \.date)
         VStack(spacing: 0) {
             header
             Divider().overlay(Theme.line)
@@ -140,7 +140,7 @@ struct LifeCalendarView: View {
                     case .week: week(events)
                     case .day: day(date, events)
                     }
-                    if mode != .year && store.settings.weatherOff != true {
+                    if mode != .year && store.settings.weather {
                         LifeCard(title: "Weather", note: store.settings.city) { WeatherStrip(settings: store.settings) }
                     }
                 }
@@ -187,7 +187,7 @@ struct LifeCalendarView: View {
         }
     }
 
-    private func add(_ day: String) { isNew = true; editing = LifeEvent(title: "", date: day) }
+    private func add(_ day: String) { isNew = true; editing = store.newEvent(on: day) }
     private func open(_ e: LifeEvent) { isNew = false; editing = e }
     private func show(_ day: String) { date = day; modeRaw = Mode.day.rawValue }
 
@@ -237,7 +237,7 @@ struct LifeCalendarView: View {
             .padding(5)
             .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.pane2))
-            .opacity(d < LifeDates.today ? 0.65 : 1)
+            .opacity(d < LifeDates.today && store.settings.past != .show ? 0.65 : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -302,7 +302,7 @@ struct LifeCalendarView: View {
             ForEach(list) { row($0) }
             Button("Add event") { add(d) }.font(.system(size: 14, weight: .semibold))
         }
-        let reminders = store.calendar.reminders(on: d).filter { $0.date != d }
+        let reminders = store.calendar.reminders(on: d)
         if !reminders.isEmpty {
             LifeCard(title: "Reminders on this day") { ForEach(reminders) { row($0, showDate: true) } }
         }
@@ -329,7 +329,7 @@ struct EventRow: View {
                 }
                 Spacer(minLength: 0)
                 if event.status == .done { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent).accessibilityLabel("Done") }
-                if event.reminder != nil { Image(systemName: "bell").font(.system(size: 13)).foregroundStyle(Theme.mute).accessibilityLabel("Has a reminder") }
+                if event.remind != nil { Image(systemName: "bell").font(.system(size: 13)).foregroundStyle(Theme.mute).accessibilityLabel("Has a reminder") }
             }
             .contentShape(Rectangle())
         }
@@ -356,13 +356,17 @@ struct EventSheet: View {
     @State private var prepare = ""
     @State private var prepareOn = LifeDates.today
 
+    /// a date is chosen for the reminder instead of a number of days
+    @State private var byDate = false
+
     /// -1 none, -2 a date of its own
     private var reminder: Binding<Int> {
-        Binding(get: { event.remindOn != nil ? -2 : event.remindDays ?? -1 }, set: { n in
-            event.remindOn = n == -2 ? (event.reminder ?? event.date) : nil
-            event.remindDays = n >= 0 ? n : nil
+        Binding(get: { byDate && event.remind != nil ? -2 : event.remindDays ?? -1 }, set: { n in
+            byDate = n == -2
+            if n == -2 { event.remind = event.remind ?? event.date } else { event.remind = n < 0 ? nil : LifeDate.add(-n, to: event.date) }
         })
     }
+    private var leads: [Int] { Set([0, 1, 2, 3, 5, 7, 14, 30, store.settings.lead, event.remindDays ?? 0]).sorted() }
 
     var body: some View {
         LifeForm(title: isNew ? "New event" : "Event", ready: !event.title.trimmingCharacters(in: .whitespaces).isEmpty, save: save) {
@@ -383,20 +387,19 @@ struct EventSheet: View {
             Section {
                 Picker("Reminder", selection: reminder) {
                     Text("None").tag(-1)
-                    Text("On the day").tag(0)
-                    ForEach([1, 2, 3, 5, 7, 14, 30], id: \.self) { Text($0 == 1 ? "1 day before" : "\($0) days before").tag($0) }
+                    ForEach(leads, id: \.self) { Text($0 == 0 ? "On the day" : $0 == 1 ? "1 day before" : $0 < 0 ? "After its date" : "\($0) days before").tag($0) }
                     Text("On a date…").tag(-2)
                 }
-                if event.remindOn != nil {
-                    DatePicker("Remind on", selection: lifeDate(Binding(get: { event.remindOn ?? event.date }, set: { event.remindOn = $0 })), displayedComponents: .date)
+                if byDate, event.remind != nil {
+                    DatePicker("Remind on", selection: lifeDate(Binding(get: { event.remind ?? event.date }, set: { event.remind = $0 })), displayedComponents: .date)
                 }
             } footer: {
-                if let r = event.reminder { Text("Shows in the Daily Planner's main tasks on \(LifeDates.title(r)).") }
+                Text(event.remind.map { "Shows in the Daily Planner's main tasks from \(LifeDates.title($0)) until the event." } ?? "Shows in the Daily Planner on its own day only.")
             }
             Section {
                 CategoryPicker(categories: store.settings.categories, selection: $event.category)
                 GoalPicker(goals: store.goals.goals, selection: $event.goal)
-                Picker("Status", selection: $event.status) { ForEach(LifeEvent.Status.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) } }
+                Picker("Status", selection: $event.status) { ForEach(LifeEvent.Status.allCases, id: \.self) { Text($0.title).tag($0) } }
                 TextField("Notes", text: $event.notes, axis: .vertical).lineLimit(2...8)
             }
             Section {
@@ -419,7 +422,7 @@ struct EventSheet: View {
         store.save(event)
         if preparing {
             let title = prepare.trimmingCharacters(in: .whitespaces)
-            store.addTask(LifeTask(title: title.isEmpty ? "Prepare: " + event.title : title, list: .main, category: event.category, goal: event.goal), on: prepareOn)
+            store.addTask(LifeTask(title: title.isEmpty ? "Prepare: " + event.title : title, list: .main, category: event.category, goal: event.goal, event: event.id), on: prepareOn)
         }
     }
 }

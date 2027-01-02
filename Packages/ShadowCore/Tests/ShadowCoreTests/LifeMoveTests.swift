@@ -111,7 +111,15 @@ final class LifeMoveTests: XCTestCase {
             for d in m.records.prefix(stop) { try lib.saveLocal(d) }
             if stop == 10 { var s = lib.doc("life-settings")!; s.raw["moved"] = 1; try lib.saveLocal(s) }
             try move(lib)
-            XCTAssertEqual(shared(lib), want, "cut short after \(stop)")
+            // (each library here got its old records at another moment, and that is when an event or a habit was made)
+            func timeless(_ r: [String: JSON]) -> [String: JSON] {
+                r.mapValues { v in
+                    guard var o = v.object else { return v }
+                    o["createdAt"] = nil
+                    return .object(o)
+                }
+            }
+            XCTAssertEqual(timeless(shared(lib)), timeless(want), "cut short after \(stop)")
         }
     }
 
