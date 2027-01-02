@@ -519,7 +519,7 @@ final class LibraryModel {
     func drop(_ id: String, over target: String, part: Double) -> TreeDrop? { let c = closed; return library?.drop(id, over: target, part: part) { c.contains($0) } }
     func dropAtEnd(_ id: String, of parentId: String?) -> TreeDrop? { let c = closed; return library?.dropAtEnd(id, of: parentId) { c.contains($0) } }
     func place(_ id: String, _ to: TreeDrop) { let c = closed; perform { try $0.place(id, to) { c.contains($0) } } }
-    func move(_ id: String, into parentId: String?) { if !LifeJournal.isFixed(id) { perform { try $0.move(id, under: parentId) } }
+    func move(_ id: String, into parentId: String?) { if !LifeJournal.isFixed(id) { perform { try $0.move(id, under: parentId) } } }
 
     private func change(_ id: String, _ edit: (inout Item) -> Void) {
         guard let library, var it = library.items[id] else { return }

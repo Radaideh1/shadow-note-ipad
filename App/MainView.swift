@@ -250,7 +250,7 @@ struct MainView: View {
         lifeBookRaw = LifeBook.memories.rawValue
         lifePageId = page
         // (a page needs more room than the other books)
-        if nav == .all { setNav(.hidden) }
+        if nav != .hidden { setNav(.hidden) }
     }
 
     /// Picking a bag shows its books; the book you had open in it last comes back.
