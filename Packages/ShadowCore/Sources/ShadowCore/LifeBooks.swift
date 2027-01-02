@@ -409,7 +409,10 @@ public struct LifeReview: Sendable {
     /// `items`: what a day holds besides its own tasks counts too (events and habits that were given time).
     public init(week first: String, records: [LifeDay], calendar: LifeCalendar, goals: LifeGoals, today: String,
                 items: (LifeDay) -> [LifeItem]) {
-        days = (0..<7).map { LifeDate.add($0, to: first) }
+        let days = (0..<7).map { LifeDate.add($0, to: first) }
+        self.days = days
+        events = calendar.from(first, to: days[6])
+        upcoming = calendar.from(LifeDate.add(1, to: days[6]), to: LifeDate.add(7, to: days[6])).filter { $0.status == .open }
         for d in records.filter({ days.contains($0.date) }).sorted(by: { $0.date < $1.date }) {
             for t in d.tasks {
                 let e = LifeCarry.Entry(date: d.date, task: t)
@@ -419,8 +422,6 @@ public struct LifeReview: Sendable {
             if d.date > today { continue }
             for i in d.tasks.map(LifeItem.init) + items(d).filter({ $0.task == nil }) where i.given > 0 { minutes[i.category ?? "", default: 0] += i.given }
         }
-        events = calendar.from(first, to: days[6])
-        upcoming = calendar.from(LifeDate.add(1, to: days[6]), to: LifeDate.add(7, to: days[6])).filter { $0.status == .open }
         for g in goals.goals {
             milestones += g.milestones.filter { $0.doneOn.map(days.contains) ?? false }.map { g.title + ": " + $0.title }
             if g.status == .completed, let on = g.raw["doneOn"]?.string, days.contains(on) { milestones.append(g.title + ": completed") }
