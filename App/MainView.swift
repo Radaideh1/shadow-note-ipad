@@ -68,7 +68,7 @@ struct MainView: View {
     private var layout: some View {
         GeometryReader { geo in
             // the panes push the page aside when there is room for both, otherwise they open over it
-            let narrow = Self.overlays(nav, width: geo.size.width)
+            let narrow = isLife ? Self.lifeOverlays(nav, width: geo.size.width) : Self.overlays(nav, width: geo.size.width)
             ZStack(alignment: .leading) {
                 HStack(spacing: 0) {
                     if !narrow && nav != .hidden { columns(narrow: false, size: geo.size).transition(.move(edge: .leading)) }
@@ -277,6 +277,15 @@ struct MainView: View {
         case .hidden: return false
         case .pages: return width - pagesWidth < pageRoom
         case .all: return width - columnsWidth < pageRoom
+        }
+    }
+
+    /// The Life bag has one column less, and its books need less room than a page with its ribbon.
+    static func lifeOverlays(_ nav: NavState, width: CGFloat) -> Bool {
+        switch nav {
+        case .hidden: return false
+        case .pages: return width - 259 < 480
+        case .all: return width - 486 < 640
         }
     }
 

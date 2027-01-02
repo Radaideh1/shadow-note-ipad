@@ -274,7 +274,8 @@ private struct LifePlanner: View {
         .sheet(item: $sheet) { s in
             switch s {
             case .time(let task, let period):
-                TimeSheet(title: day.task(task)?.title ?? "", period: period, minutes: 60, remove: nil) { p, m in
+                TimeSheet(title: day.task(task)?.title ?? "", period: period,
+                          minutes: day.task(task).map { $0.subtaskMinutes > 0 ? $0.subtaskMinutes : 60 } ?? 60, remove: nil) { p, m in
                     store.edit { d in d.blocks.append(LifeBlock(task: task, period: p, minutes: m)) }
                 }
             case .block(let id):
@@ -599,14 +600,14 @@ private struct LifeCity {
     /// hours from Greenwich; nil = this iPad's time zone
     let zone: Double?
     static let all: [LifeCity] = [
-        .init(name: "Amman", latitude: 31.95, longitude: 35.93, zone: nil),
-        .init(name: "Zarqa", latitude: 32.07, longitude: 36.09, zone: nil),
-        .init(name: "Irbid", latitude: 32.56, longitude: 35.85, zone: nil),
-        .init(name: "Mafraq", latitude: 32.34, longitude: 36.21, zone: nil),
-        .init(name: "Salt", latitude: 32.04, longitude: 35.73, zone: nil),
-        .init(name: "Karak", latitude: 31.18, longitude: 35.70, zone: nil),
-        .init(name: "Ma'an", latitude: 30.19, longitude: 35.73, zone: nil),
-        .init(name: "Aqaba", latitude: 29.53, longitude: 35.01, zone: nil),
+        .init(name: "Amman", latitude: 31.95, longitude: 35.93, zone: 3),
+        .init(name: "Zarqa", latitude: 32.07, longitude: 36.09, zone: 3),
+        .init(name: "Irbid", latitude: 32.56, longitude: 35.85, zone: 3),
+        .init(name: "Mafraq", latitude: 32.34, longitude: 36.21, zone: 3),
+        .init(name: "Salt", latitude: 32.04, longitude: 35.73, zone: 3),
+        .init(name: "Karak", latitude: 31.18, longitude: 35.70, zone: 3),
+        .init(name: "Ma'an", latitude: 30.19, longitude: 35.73, zone: 3),
+        .init(name: "Aqaba", latitude: 29.53, longitude: 35.01, zone: 3),
         .init(name: "Jerusalem", latitude: 31.78, longitude: 35.22, zone: nil),
         .init(name: "Makkah", latitude: 21.42, longitude: 39.83, zone: 3),
         .init(name: "Madinah", latitude: 24.47, longitude: 39.61, zone: 3),

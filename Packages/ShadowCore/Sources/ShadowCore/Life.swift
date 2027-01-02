@@ -121,7 +121,7 @@ public struct LifeSettings: Codable, Equatable, Sendable {
     public var categories: [LifeCategory]
 
     public static let standard = LifeSettings(
-        city: "Amman", latitude: 31.95, longitude: 35.93, zone: nil, method: .jordan,
+        city: "Amman", latitude: 31.95, longitude: 35.93, zone: 3, method: .jordan,
         wake: LifeBound(prayer: 0), sleep: LifeBound(prayer: 4, offset: 240),
         categories: [LifeCategory(id: "study", name: "Study", color: "#539bf5"),
                      LifeCategory(id: "project", name: "Projects", color: "#986ee2"),
