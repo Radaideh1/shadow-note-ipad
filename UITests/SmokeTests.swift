@@ -88,6 +88,77 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Test page"].firstMatch.waitForExistence(timeout: 15))
     }
 
+    /// An event, a habit, a goal and a journal entry are made in their books and show in the planner and the dashboard.
+    func testLifeBooks() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = Self.launch(["-ui.nav", "all", "-ui.lifeBook", "calendar"])
+        let life = app.buttons["lifeBag"].firstMatch
+        XCTAssertTrue(life.waitForExistence(timeout: 30))
+        life.tap()
+        func book(_ name: String) {
+            let b = app.buttons[name].firstMatch
+            XCTAssertTrue(b.waitForExistence(timeout: 15), name)
+            b.tap()
+        }
+        func make(_ button: String, _ field: String, _ text: String) {
+            book(button)
+            let f = app.textFields[field].firstMatch
+            XCTAssertTrue(f.waitForExistence(timeout: 15), field)
+            f.tap()
+            Self.keyboardReady(app)
+            f.typeText(text)
+        }
+        func save() {
+            app.buttons["Save"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Save"].firstMatch.waitForNonExistence(timeout: 15), "the form closes")
+        }
+        make("New event", "eventTitle", "Exam\n")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reminder'")).firstMatch.tap()
+        let onDay = app.buttons["On the day"].firstMatch
+        XCTAssertTrue(onDay.waitForExistence(timeout: 10))
+        onDay.tap()
+        Self.shot(app, "life-event")
+        save()
+        Self.shot(app, "life-month")
+        for view in ["Year", "Week", "Day"] {
+            app.buttons[view].firstMatch.tap()
+            sleep(1)
+            Self.shot(app, "life-" + view.lowercased())
+        }
+        book("Habit Tracker")
+        make("New habit", "habitName", "Walk\n")
+        save()
+        let check = app.buttons["Not done: Walk"].firstMatch
+        XCTAssertTrue(check.waitForExistence(timeout: 15), "the habit is due today")
+        check.tap()
+        Self.shot(app, "life-habits")
+        book("Goals")
+        make("New goal", "goalTitle", "Learn\n")
+        save()
+        XCTAssertTrue(app.staticTexts["Learn"].firstMatch.waitForExistence(timeout: 15))
+        Self.shot(app, "life-goals")
+        book("Daily Planner")
+        XCTAssertTrue(app.buttons["Options for Exam"].firstMatch.waitForExistence(timeout: 15), "the reminder is a main task")
+        XCTAssertTrue(app.buttons["Done: Walk"].firstMatch.waitForExistence(timeout: 15), "the habit is there, done")
+        Self.shot(app, "life-day-joined")
+        book("Memories & Journal")
+        let text = app.descendants(matching: .any)["journalText"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 15))
+        text.tap()
+        Self.keyboardReady(app)
+        text.typeText("A good day")
+        sleep(3)
+        Self.shot(app, "life-journal")
+        book("Dashboard")
+        XCTAssertTrue(app.buttons["Open today's entry"].firstMatch.waitForExistence(timeout: 15), "the entry was saved")
+        Self.shot(app, "life-dashboard-full")
+        book("Weekly Review")
+        XCTAssertTrue(app.staticTexts["Still open"].firstMatch.waitForExistence(timeout: 15))
+        Self.shot(app, "life-review")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Test bag'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Test page"].firstMatch.waitForExistence(timeout: 15))
+    }
+
     /// Another bag brings its own page at once, and the page you left comes back with its bag.
     func testBagBringsItsPage() throws {
         XCUIDevice.shared.orientation = .landscapeLeft

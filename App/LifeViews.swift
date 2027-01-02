@@ -4,10 +4,12 @@ import ShadowCore
 // MARK: - the books of the Life bag (second column)
 
 struct LifeBooksColumn: View {
+    let store: LifeStore
     let selected: LifeBook
     let open: (LifeBook) -> Void
     /// shown when this column is alone: back to the bags
     let back: (() -> Void)?
+    @State private var settings = false
 
     var body: some View {
         VStack(spacing: Skin.gap) {
@@ -21,8 +23,13 @@ struct LifeBooksColumn: View {
                 }
                 Text("Life").font(.system(size: 17, weight: .semibold))
                 Spacer(minLength: 0)
+                Button { settings = true } label: {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.headAccent).frame(width: 40, height: 40)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Life settings")
             }
-            .padding(.leading, back == nil ? 14 : 4).frame(height: 58)
+            .padding(.leading, back == nil ? 14 : 4).padding(.trailing, 6).frame(height: 58)
             .skinPanel(.head)
             PartLine()
             ScrollView {
@@ -52,6 +59,7 @@ struct LifeBooksColumn: View {
             .skinPanel(.list)
         }
         .skinGap()
+        .sheet(isPresented: $settings) { LifeSettingsSheet(store: store) }
     }
 }
 
@@ -67,9 +75,11 @@ struct LifeView: View {
             switch book {
             case .dashboard: LifeDashboard(store: store, open: open)
             case .planner: LifePlanner(store: store)
-            default:
-                ContentUnavailableView(book.title, systemImage: book.symbol,
-                                       description: Text("Coming in one of the next updates."))
+            case .calendar: LifeCalendarView(store: store)
+            case .habits: LifeHabitsView(store: store)
+            case .goals: LifeGoalsView(store: store)
+            case .memories: LifeJournalView(store: store)
+            case .review: LifeReviewView(store: store, open: open)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,7 +88,7 @@ struct LifeView: View {
 }
 
 /// A titled box.
-private struct LifeCard<Content: View>: View {
+struct LifeCard<Content: View>: View {
     let title: String
     var note: String = ""
     var alert = false
@@ -102,7 +112,7 @@ private struct LifeCard<Content: View>: View {
     }
 }
 
-private struct CategoryMark: View {
+struct CategoryMark: View {
     let category: LifeCategory?
     var body: some View {
         if let category {
@@ -115,7 +125,7 @@ private struct CategoryMark: View {
     }
 }
 
-private struct CheckButton: View {
+struct CheckButton: View {
     let done: Bool
     let name: String
     let toggle: () -> Void
@@ -132,89 +142,17 @@ private struct CheckButton: View {
     }
 }
 
-// MARK: - dashboard
-
-private struct LifeDashboard: View {
-    let store: LifeStore
-    let open: (LifeBook) -> Void
-
-    var body: some View {
-        TimelineView(.everyMinute) { context in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(context.date.formatted(date: .omitted, time: .shortened)).font(.system(size: 34, weight: .semibold))
-                        Text(LifeDates.title(LifeDates.today)).font(.system(size: 16)).foregroundStyle(Theme.mute)
-                    }
-                    prayers(context.date)
-                    tasks
-                    planned
-                }
-                .padding(16)
-                .frame(maxWidth: 760)
-                .frame(maxWidth: .infinity)
-            }
-            // a new day while the app was open
-            .onChange(of: LifeDates.key(context.date)) { _, _ in store.reload() }
-        }
-    }
-
-    private func prayers(_ now: Date) -> some View {
-        let times = LifeDates.prayers(LifeDates.today, store.settings)
-        let parts = Calendar.current.dateComponents([.hour, .minute], from: now)
-        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-        let next = times.firstIndex { $0 > minute }
-        return LifeCard(title: "Prayer times", note: store.settings.city) {
-            HStack(spacing: 4) {
-                ForEach(0..<5, id: \.self) { i in
-                    VStack(spacing: 3) {
-                        Text(LifeDates.periods[i]).font(.system(size: 13, weight: next == i ? .bold : .regular))
-                        Text(LifeDates.clock(times[i])).font(.system(size: 13).monospacedDigit())
-                    }
-                    .foregroundStyle(next == i ? Theme.accent : Theme.ink)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-        }
-    }
-
-    private var tasks: some View {
-        let list = store.today.open(.main)
-        return LifeCard(title: "Today's main tasks", note: store.carried.isEmpty ? "" : "\(store.carried.count) carried over") {
-            if list.isEmpty { Text("Nothing yet.").font(.system(size: 14)).foregroundStyle(Theme.mute) }
-            ForEach(list) { t in
-                HStack(spacing: 6) {
-                    CheckButton(done: t.done, name: t.title) {
-                        store.editToday { d in if let i = d.tasks.firstIndex(where: { $0.id == t.id }) { d.tasks[i].done.toggle() } }
-                    }
-                    Text(t.title).font(.system(size: 15)).strikethrough(t.done)
-                    Spacer(minLength: 0)
-                }
-            }
-            Button("Open Daily Planner") { store.show(LifeDates.today); open(.planner) }
-                .font(.system(size: 14, weight: .semibold))
-        }
-    }
-
-    private var planned: some View {
-        let plan = store.plan(of: store.today)
-        return LifeCard(title: "Planned today", note: "\(LifeDates.span(plan.planned)) of \(LifeDates.span(plan.length))") {
-            CategoryTotals(plan: plan, settings: store.settings)
-        }
-    }
-}
-
 /// Time by category: name, time and a bar (never colour alone).
-private struct CategoryTotals: View {
-    let plan: LifePlan
+struct CategoryTotals: View {
+    let totals: [(id: String, minutes: Int)]
     let settings: LifeSettings
 
     var body: some View {
-        if plan.byCategory.isEmpty {
+        if totals.isEmpty {
             Text("No time planned yet.").font(.system(size: 14)).foregroundStyle(Theme.mute)
         }
-        let most = max(1, plan.byCategory.first?.minutes ?? 1)
-        ForEach(plan.byCategory, id: \.id) { row in
+        let most = max(1, totals.first?.minutes ?? 1)
+        ForEach(totals, id: \.id) { row in
             let category = settings.category(row.id)
             HStack(spacing: 8) {
                 Text(category?.name ?? "No category").font(.system(size: 14)).frame(width: 110, alignment: .leading).lineLimit(1)
@@ -236,12 +174,20 @@ private enum PlannerSheet: Identifiable {
     case time(task: String, period: Int)
     case block(String)
     case task(String)
+    case move(task: String, from: String)
+    case event(LifeEvent)
+    case putOff(LifeEvent)
+    case day
     case settings
     var id: String {
         switch self {
         case .time(let t, let p): return "time-\(t)-\(p)"
         case .block(let b): return "block-" + b
         case .task(let t): return "task-" + t
+        case .move(let t, _): return "move-" + t
+        case .event(let e): return "event-" + e.id
+        case .putOff(let e): return "off-" + e.id
+        case .day: return "day"
         case .settings: return "settings"
         }
     }
@@ -289,15 +235,18 @@ private struct LifePlanner: View {
                 }
             case .task(let id):
                 if let t = day.task(id) {
-                    TaskSheet(task: t, categories: store.settings.categories,
+                    TaskSheet(task: t, categories: store.settings.categories, goals: store.goals.goals,
                               remove: { store.edit { d in d.remove(task: id) } }) { new in
                         store.edit { d in if let i = d.tasks.firstIndex(where: { $0.id == id }) { d.tasks[i] = new } }
                     }
                 }
-            case .settings:
-                LifeSettingsSheet(settings: store.settings, day: day, save: store.save) { wake, sleep in
-                    store.edit { d in d.wake = wake; d.sleep = sleep }
-                }
+            case .move(let task, let from):
+                DaySheet(title: "Move to a day", date: LifeDate.add(1, to: max(from, LifeDates.today))) { store.bring(task, from: from, to: $0) }
+            case .event(let e): EventSheet(store: store, event: e, isNew: false)
+            case .putOff(let e):
+                DaySheet(title: "Remind me on", date: LifeDate.add(1, to: day.date)) { d in var x = e; x.remindOn = d; store.save(x) }
+            case .day: DaySheet(title: "Open a day", date: day.date) { store.show($0) }
+            case .settings: LifeSettingsSheet(store: store)
             }
         }
     }
@@ -305,14 +254,23 @@ private struct LifePlanner: View {
     private func header(_ day: LifeDay, _ plan: LifePlan) -> some View {
         VStack(spacing: 2) {
             HStack(spacing: 4) {
-                arrow("chevron.left", "Previous day") { store.show(LifeDates.add(-1, to: day.date)) }
-                Text(LifeDates.title(day.date)).font(.system(size: 18, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                arrow("chevron.right", "Next day") { store.show(LifeDates.add(1, to: day.date)) }
+                LifeIconButton("chevron.left", "Previous day") { store.show(LifeDates.add(-1, to: day.date)) }
+                Button { sheet = .day } label: {
+                    Text(LifeDates.title(day.date)).font(.system(size: 18, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .buttonStyle(.plain)
+                LifeIconButton("chevron.right", "Next day") { store.show(LifeDates.add(1, to: day.date)) }
                 if day.date != LifeDates.today {
                     Button("Today") { store.show(LifeDates.today) }.font(.system(size: 14, weight: .semibold))
                 }
                 Spacer(minLength: 0)
-                arrow("slider.horizontal.3", "Planner settings") { sheet = .settings }
+                if let w = LifeWeather.shared.current(store.settings)?.days.first(where: { $0.date == day.date }) {
+                    let look = LifeWeather.look(w.code)
+                    Label("\(Int(w.high.rounded()))° / \(Int(w.low.rounded()))°", systemImage: look.symbol)
+                        .font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.mute)
+                        .accessibilityLabel("\(look.name), \(Int(w.high.rounded())) to \(Int(w.low.rounded())) degrees")
+                }
+                LifeIconButton("slider.horizontal.3", "Planner settings") { sheet = .settings }
             }
             HStack {
                 Text("Wake \(LifeDates.clock(plan.wake)) · Sleep \(LifeDates.clock(plan.sleep)) · \(LifeDates.span(plan.free)) free")
@@ -328,23 +286,20 @@ private struct LifePlanner: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
-    private func arrow(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent)
-                .frame(width: 40, height: 40).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
     // MARK: the three lists
 
     private func lists(_ day: LifeDay) -> some View {
         VStack(spacing: 12) {
             if day.date == LifeDates.today && !store.carried.isEmpty { carried }
+            let events = store.calendar.on(day.date).filter { $0.status != .cancelled }
+            if !events.isEmpty {
+                LifeCard(title: "On the calendar") { ForEach(events) { e in EventRow(event: e, settings: store.settings) { sheet = .event(e) } } }
+            }
+            let habits = day.tasks.filter { $0.source?.hasPrefix("habit:") == true }
+            if !habits.isEmpty { LifeCard(title: "Habits") { ForEach(habits) { t in row(t, day) } } }
             ForEach(LifeList.allCases, id: \.self) { list in
                 LifeCard(title: list.title) {
-                    ForEach(day.open(list)) { t in row(t, day) }
+                    ForEach(day.open(list).filter { $0.source?.hasPrefix("habit:") != true }) { t in row(t, day) }
                     HStack {
                         TextField("Add…", text: Binding(get: { drafts[list] ?? "" }, set: { drafts[list] = $0 }))
                             .submitLabel(.done)
@@ -373,11 +328,12 @@ private struct LifePlanner: View {
         let time = planned.reduce(0) { $0 + day.minutes(of: $1) }
         return HStack(spacing: 6) {
             CheckButton(done: t.done, name: t.title) {
-                store.edit { d in if let i = d.tasks.firstIndex(where: { $0.id == t.id }) { d.tasks[i].done.toggle() } }
+                store.toggle(t, on: day.date)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(t.title).font(.system(size: 15)).strikethrough(t.done)
                 HStack(spacing: 8) {
+                    if store.event(of: t) != nil { Label("Reminder", systemImage: "calendar") }
                     CategoryMark(category: store.settings.category(t.category))
                     if !planned.isEmpty {
                         Text("\(LifeDates.periods[planned[0].period]) · \(LifeDates.span(time))" + (planned.count > 1 ? " · ×\(planned.count)" : ""))
@@ -391,8 +347,21 @@ private struct LifePlanner: View {
                 Menu("Plan in…") {
                     ForEach(0..<5, id: \.self) { p in Button(LifeDates.periods[p]) { sheet = .time(task: t.id, period: p) } }
                 }
-                Button { sheet = .task(t.id) } label: { Label("Edit and steps", systemImage: "pencil") }
-                Button(role: .destructive) { store.edit { d in d.remove(task: t.id) } } label: { Label("Delete", systemImage: "trash") }
+                Button { sheet = .task(t.id) } label: { Label(t.source == nil ? "Edit and steps" : "Steps", systemImage: "pencil") }
+                if t.source == nil {
+                    Button { store.edit { $0.shift(t.id, by: -1) } } label: { Label("Move up", systemImage: "arrow.up") }
+                    Button { store.edit { $0.shift(t.id, by: 1) } } label: { Label("Move down", systemImage: "arrow.down") }
+                    Button { store.bring(t.id, from: day.date, to: LifeDate.add(1, to: day.date)) } label: { Label("Move to the next day", systemImage: "arrow.right") }
+                    Button { sheet = .move(task: t.id, from: day.date) } label: { Label("Move to a day…", systemImage: "calendar") }
+                    Button(role: .destructive) { store.edit { d in d.remove(task: t.id) } } label: { Label("Delete", systemImage: "trash") }
+                } else {
+                    if let e = store.event(of: t) {
+                        Button { sheet = .event(e) } label: { Label("Open the event", systemImage: "calendar") }
+                        Button { sheet = .putOff(e) } label: { Label("Remind me later…", systemImage: "bell") }
+                    }
+                    // (the event or habit itself stays)
+                    Button { store.edit { d in d.remove(task: t.id) } } label: { Label("Take off this day", systemImage: "minus.circle") }
+                }
             } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Theme.mute).frame(width: 36, height: 36).contentShape(Rectangle())
             }
@@ -404,24 +373,7 @@ private struct LifePlanner: View {
 
     private var carried: some View {
         LifeCard(title: "Carried over", note: "\(store.carried.count)") {
-            ForEach(store.carried, id: \.task.id) { e in
-                HStack(spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(e.task.title).font(.system(size: 15))
-                        Text("from " + LifeDates.title(e.date)).font(.system(size: 12)).foregroundStyle(Theme.mute)
-                    }
-                    Spacer(minLength: 0)
-                    Button("Today") { store.bring(e, to: LifeDates.today) }.font(.system(size: 14, weight: .semibold))
-                    Menu {
-                        Button("Move to tomorrow") { store.bring(e, to: LifeDates.add(1, to: LifeDates.today)) }
-                        Button("Move to next week") { store.bring(e, to: LifeDates.add(7, to: LifeDates.today)) }
-                        Button(role: .destructive) { store.drop(e) } label: { Label("Delete", systemImage: "trash") }
-                    } label: {
-                        Image(systemName: "ellipsis").foregroundStyle(Theme.mute).frame(width: 36, height: 36).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Options for \(e.task.title)")
-                }
-            }
+            ForEach(store.carried) { e in LeftTask(store: store, entry: e) { sheet = .move(task: $0.task.id, from: $0.date) } }
         }
     }
 
@@ -445,7 +397,7 @@ private struct LifePlanner: View {
                 }
             }
             LifeCard(title: "Time by category", note: LifeDates.span(plan.planned)) {
-                CategoryTotals(plan: plan, settings: store.settings)
+                CategoryTotals(totals: plan.byCategory, settings: store.settings)
                 ForEach(warnings(day), id: \.self) { w in
                     Label(w, systemImage: "exclamationmark.circle").font(.system(size: 13)).foregroundStyle(Theme.mute)
                 }
@@ -551,6 +503,7 @@ private struct TaskSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var task: LifeTask
     let categories: [LifeCategory]
+    let goals: [LifeGoal]
     let remove: () -> Void
     let save: (LifeTask) -> Void
 
@@ -558,13 +511,16 @@ private struct TaskSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Title", text: $task.title)
-                    Picker("List", selection: $task.list) {
-                        ForEach(LifeList.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Picker("Category", selection: $task.category) {
-                        Text("None").tag(String?.none)
-                        ForEach(categories) { Text($0.name).tag(String?.some($0.id)) }
+                    if task.source == nil {
+                        TextField("Title", text: $task.title)
+                        Picker("List", selection: $task.list) {
+                            ForEach(LifeList.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        CategoryPicker(categories: categories, selection: $task.category)
+                        GoalPicker(goals: goals, selection: $task.goal)
+                    } else {
+                        // (its name is the event's or the habit's)
+                        Text(task.title)
                     }
                 }
                 Section("Steps") {
@@ -577,7 +533,7 @@ private struct TaskSheet: View {
                     .onDelete { task.subtasks.remove(atOffsets: $0) }
                     Button("Add step") { task.subtasks.append(LifeSubtask(title: "")) }
                 }
-                Button("Delete task", role: .destructive) { remove(); dismiss() }
+                if task.source == nil { Button("Delete task", role: .destructive) { remove(); dismiss() } }
             }
             .navigationTitle("Task")
             .navigationBarTitleDisplayMode(.inline)
@@ -629,10 +585,7 @@ private struct BoundEditor: View {
             Text("Fixed time").tag(true)
         }
         if bound.fixed {
-            DatePicker("At", selection: Binding(
-                get: { Calendar.current.date(bySettingHour: bound.clock / 60 % 24, minute: bound.clock % 60, second: 0, of: Date()) ?? Date() },
-                set: { let p = Calendar.current.dateComponents([.hour, .minute], from: $0); bound.clock = (p.hour ?? 0) * 60 + (p.minute ?? 0) }
-            ), displayedComponents: .hourAndMinute)
+            DatePicker("At", selection: lifeClock($bound.clock), displayedComponents: .hourAndMinute)
         } else {
             Picker("Prayer", selection: $bound.prayer) {
                 ForEach(0..<5, id: \.self) { Text(LifeDates.periods[$0]).tag($0) }
@@ -649,17 +602,27 @@ private struct LifeSettingsSheet: View {
     @State private var justThisDay: Bool
     @State private var wake: LifeBound
     @State private var sleep: LifeBound
-    let save: (LifeSettings) -> Void
-    let saveDay: (LifeBound?, LifeBound?) -> Void
+    @State private var widgets: [LifeWidget]
+    private let store: LifeStore
+    /// the planner's open day, for "this day only"
+    private let day: String
 
-    init(settings: LifeSettings, day: LifeDay, save: @escaping (LifeSettings) -> Void,
-         saveDay: @escaping (LifeBound?, LifeBound?) -> Void) {
-        _settings = State(initialValue: settings)
-        _justThisDay = State(initialValue: day.wake != nil || day.sleep != nil)
-        _wake = State(initialValue: day.wake ?? settings.wake)
-        _sleep = State(initialValue: day.sleep ?? settings.sleep)
-        self.save = save
-        self.saveDay = saveDay
+    init(store: LifeStore) {
+        let s = store.settings, d = store.day
+        self.store = store
+        day = d.date
+        _settings = State(initialValue: s)
+        _justThisDay = State(initialValue: d.wake != nil || d.sleep != nil)
+        _wake = State(initialValue: d.wake ?? s.wake)
+        _sleep = State(initialValue: d.sleep ?? s.sleep)
+        _widgets = State(initialValue: LifeWidget.shown(s))
+    }
+
+    private func weekday(_ d: Int) -> String { LifeDates.date(LifeDate.add(d - 1, to: "2026-01-04")).formatted(.dateTime.weekday(.wide)) }
+
+    private func step(_ w: LifeWidget, _ by: Int) {
+        guard let i = widgets.firstIndex(of: w), widgets.indices.contains(i + by) else { return }
+        widgets.swapAt(i, i + by)
     }
 
     var body: some View {
@@ -680,7 +643,7 @@ private struct LifeSettingsSheet: View {
                     BoundEditor(title: "Wake up", bound: $settings.wake)
                     BoundEditor(title: "Sleep", bound: $settings.sleep)
                 }
-                Section("This day only") {
+                Section("Only " + LifeDates.title(day)) {
                     Toggle("This day is different", isOn: $justThisDay)
                     if justThisDay {
                         BoundEditor(title: "Wake up", bound: $wake)
@@ -704,15 +667,54 @@ private struct LifeSettingsSheet: View {
                         settings.categories.append(LifeCategory(name: "New category", color: itemColors[settings.categories.count % itemColors.count].hex))
                     }
                 }
+                Section("Week and review") {
+                    Picker("The week starts on", selection: Binding(get: { settings.firstWeekday }, set: { settings.weekStart = $0 })) {
+                        ForEach(1...7, id: \.self) { Text(weekday($0)).tag($0) }
+                    }
+                    Picker("Weekly review from", selection: Binding(get: { settings.reviewDay ?? 7 }, set: { settings.reviewDay = $0 })) {
+                        ForEach(1...7, id: \.self) { Text(weekday($0)).tag($0) }
+                    }
+                    Picker("It looks at", selection: Binding(get: { settings.reviewsPrevious ?? false }, set: { settings.reviewsPrevious = $0 })) {
+                        Text("The week that ends").tag(false)
+                        Text("The week before").tag(true)
+                    }
+                }
+                Section {
+                    Toggle("Weather", isOn: Binding(get: { settings.weatherOff != true }, set: { settings.weatherOff = !$0 }))
+                    if settings.weatherOff != true {
+                        Stepper("\(settings.forecastDays ?? 5) days ahead", value: Binding(get: { settings.forecastDays ?? 5 }, set: { settings.forecastDays = $0 }), in: 2...7)
+                    }
+                } header: { Text("Weather") } footer: { Text("From Open-Meteo.com. Only the city chosen above is sent.") }
+                Section("Calendar and journal") {
+                    Toggle("Hide past events", isOn: Binding(get: { settings.hidePastEvents ?? false }, set: { settings.hidePastEvents = $0 }))
+                    Toggle("Vary the pictures in the journal's list", isOn: Binding(get: { settings.variedThumbnails ?? false }, set: { settings.variedThumbnails = $0 }))
+                }
+                Section("Dashboard") {
+                    ForEach(widgets + LifeWidget.allCases.filter { !widgets.contains($0) }) { w in
+                        HStack {
+                            Toggle(w.title, isOn: Binding(get: { widgets.contains(w) }, set: { on in
+                                if on { widgets.append(w) } else { widgets.removeAll { $0 == w } }
+                            }))
+                            if widgets.contains(w) {
+                                Button { step(w, -1) } label: { Image(systemName: "chevron.up").frame(width: 30, height: 30) }
+                                    .disabled(widgets.first == w).accessibilityLabel("\(w.title) up")
+                                Button { step(w, 1) } label: { Image(systemName: "chevron.down").frame(width: 30, height: 30) }
+                                    .disabled(widgets.last == w).accessibilityLabel("\(w.title) down")
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
             }
-            .navigationTitle("Planner settings")
+            .navigationTitle("Life settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        save(settings)
-                        saveDay(justThisDay ? wake : nil, justThisDay ? sleep : nil)
+                        if widgets != LifeWidget.shown(settings) { settings.widgets = widgets.map(\.rawValue) }
+                        store.save(settings)
+                        store.edit { d in d.wake = justThisDay ? wake : nil; d.sleep = justThisDay ? sleep : nil }
                         dismiss()
                     }
                 }

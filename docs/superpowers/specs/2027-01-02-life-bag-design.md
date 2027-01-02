@@ -1,10 +1,10 @@
-# Life bag — design (phases 1 and 2)
+# Life bag — design
 
 Source: "SHIORI — Life Management & Planning Bag" specification 1.0 (2 January 2027).
 
-## This delivery
-The fixed Life bag, its six books, the dashboard and the Daily Planner. Calendar, Habits, Goals,
-Memories and the weekly review follow in later deliveries and show "Coming next" until then.
+## What there is
+The fixed Life bag with Dashboard, Daily Planner, Calendar, Habit Tracker, Goals, Memories & Journal and
+Weekly Review. One list of categories and one settings sheet serve them all.
 
 ## Approaches
 1. Real bag/book/page records that the planner draws over. Syncs, but the PC app would show empty
@@ -23,4 +23,25 @@ Memories and the weekly review follow in later deliveries and show "Coming next"
   block has no time of its own.
 - Unfinished tasks of earlier days stay listed under "Carried over" until moved or removed.
 - Two devices changing the same day: the newer copy wins.
-- Weather is left out until a provider is chosen.
+- Weather comes from Open-Meteo (no account). Only the chosen city's place is sent; asked at most hourly;
+  can be turned off. It never changes the plan.
+
+## Records
+| id | holds | kept |
+|---|---|---|
+| `life-settings` | settings, categories, dashboard parts | always |
+| `life-day-YYYY-MM-DD` | one planner day | always; only the open day is the workspace |
+| `life-calendar` | events (event date and reminder date apart) | until you delete one; past ones can be hidden |
+| `life-habits` | habit definitions | until you delete one |
+| `life-log-YYYY-MM` | what was done that month | always; each month starts a new one |
+| `life-goals` | goals and milestones | until you delete one |
+| `life-journal-YYYY-MM-DD` | one entry; photos are library files | always |
+
+- An event's reminder and a habit are *shown* in the planner day (`LifeDay.merged`) and saved there only when
+  time is planned, steps are added or the reminder is checked (`kept`). Checking a habit writes its month's log.
+  Taking one off a day hides it there; the event or habit stays.
+- Deleting a goal unlinks it; its tasks, habits and events stay.
+- Habit months are exported as PDF or CSV and also stay in the app.
+- A goal shows a percentage only from milestones or one you set.
+- The journal's list picture is the chosen one, else the first; "vary" changes the list only.
+- New fields of saved records are optional, so older records still open.

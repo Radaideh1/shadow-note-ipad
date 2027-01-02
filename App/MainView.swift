@@ -306,7 +306,7 @@ struct MainView: View {
                 }
             }
             if isLife {
-                LifeBooksColumn(selected: lifeBook,
+                LifeBooksColumn(store: life, selected: lifeBook,
                                 open: { book in openLife(book); if narrow { setNav(.hidden) } },
                                 back: nav == .pages ? { setNav(.all) } : nil)
                     .frame(width: 258)

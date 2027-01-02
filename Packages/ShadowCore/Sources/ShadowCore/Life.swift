@@ -45,10 +45,15 @@ public struct LifeTask: Codable, Equatable, Identifiable, Sendable {
     /// the day it was carried over from
     public var from: String?
     public var state: State
+    /// "event:<id>" or "habit:<id>": shown here for that record, which stays where it is
+    public var source: String?
+    /// the goal it works towards
+    public var goal: String?
     public init(id: String = newId(), title: String, list: LifeList, category: String? = nil, done: Bool = false,
-                subtasks: [LifeSubtask] = [], from: String? = nil, state: State = .open) {
+                subtasks: [LifeSubtask] = [], from: String? = nil, state: State = .open,
+                source: String? = nil, goal: String? = nil) {
         self.id = id; self.title = title; self.list = list; self.category = category; self.done = done
-        self.subtasks = subtasks; self.from = from; self.state = state
+        self.subtasks = subtasks; self.from = from; self.state = state; self.source = source; self.goal = goal
     }
     public var subtaskMinutes: Int { subtasks.reduce(0) { $0 + $1.minutes } }
 }
@@ -89,6 +94,8 @@ public struct LifeDay: Codable, Equatable, Sendable {
     /// this day only, when it differs from the usual
     public var wake: LifeBound?
     public var sleep: LifeBound?
+    /// sources taken off this day (the event or habit itself is untouched)
+    public var hidden: [String]?
     public init(date: String, tasks: [LifeTask] = [], blocks: [LifeBlock] = []) {
         self.date = date; self.tasks = tasks; self.blocks = blocks
     }
@@ -119,6 +126,22 @@ public struct LifeSettings: Codable, Equatable, Sendable {
     public var wake: LifeBound
     public var sleep: LifeBound
     public var categories: [LifeCategory]
+    // added later, so optional: older records do not have them
+    /// 1 Sunday … 7 Saturday
+    public var weekStart: Int?
+    public var reviewDay: Int?
+    /// the review looks back at the week before (else at the current one)
+    public var reviewsPrevious: Bool?
+    /// first day of the last week reviewed
+    public var reviewed: String?
+    public var weatherOff: Bool?
+    public var forecastDays: Int?
+    public var hidePastEvents: Bool?
+    public var variedThumbnails: Bool?
+    /// the dashboard's parts in their order; the ones not named are hidden
+    public var widgets: [String]?
+
+    public var firstWeekday: Int { weekStart ?? 1 }
 
     public static let standard = LifeSettings(
         city: "Amman", latitude: 31.95, longitude: 35.93, zone: 3, method: .jordan,
@@ -197,7 +220,7 @@ public enum LifeCarry {
     /// Unfinished tasks of the days before `date`, oldest first.
     public static func open(_ days: [LifeDay], before date: String) -> [Entry] {
         days.filter { $0.date < date }.sorted { $0.date < $1.date }.flatMap { d in
-            d.tasks.filter { !$0.done && $0.state == .open }.map { Entry(date: d.date, task: $0) }
+            d.tasks.filter { !$0.done && $0.state == .open && $0.source == nil }.map { Entry(date: d.date, task: $0) }
         }
     }
 
