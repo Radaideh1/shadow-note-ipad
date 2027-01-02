@@ -215,6 +215,7 @@ public enum LifeCarry {
     public struct Entry: Equatable, Sendable {
         public var date: String
         public var task: LifeTask
+        public init(date: String, task: LifeTask) { self.date = date; self.task = task }
     }
 
     /// Unfinished tasks of the days before `date`, oldest first.
